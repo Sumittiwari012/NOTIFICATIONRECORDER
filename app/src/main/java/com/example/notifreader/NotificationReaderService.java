@@ -22,7 +22,9 @@ import java.util.regex.Pattern;
 /**
  * Listens to notifications, but only keeps RECEIVED PAYMENTS from UPI apps
  * (PhonePe, Google Pay, Paytm, ...). Everything else is ignored: other apps,
- * SMS, normal messages and OTPs are never stored, shown or uploaded.
+ * SMS, normal messages and OTPs are never uploaded and never enter the payment list.
+ * (Separately, the "All notifications" section keeps an in-memory copy of every
+ * notification for display on this phone only: see AllNotificationLog.)
  *
  * Each payment is split into: source (the UPI app), name (the payer), amount and
  * note (the transaction note that starts with GSC).
@@ -145,8 +147,45 @@ public class NotificationReaderService extends NotificationListenerService {
         return cs == null ? "" : cs.toString().trim();
     }
 
+    // A notification went away: note how, in the "All notifications" section
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap, int reason) {
+        try {
+            AllNotificationLog.markRemoved(sbn.getKey(), removalReason(reason));
+        } catch (Exception ignored) { }
+        super.onNotificationRemoved(sbn, rankingMap, reason);
+    }
+
+    private static String removalReason(int reason) {
+        switch (reason) {
+            case 1: return "tapped";
+            case 2: return "dismissed by you";
+            case 3: return "'clear all' pressed";
+            case 4: return "error";
+            case 5: return "app updated";
+            case 6: return "app force-stopped";
+            case 8: return "cancelled by the app";
+            case 9: return "cancelled by the app (all)";
+            case 10: return "cancelled by a listener";
+            case 11: return "cancelled by a listener (all)";
+            case 12: return "group summary removed";
+            case 13: return "grouping changed";
+            case 18: return "snoozed";
+            case 19: return "timed out";
+            default: return "code " + reason;
+        }
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
+        // "All notifications" section: keep a full copy of EVERYTHING, whatever the app.
+        // Memory only, never uploaded. This does not affect the payment logic below.
+        try {
+            AllNotificationLog.add(NotificationExtractor.extract(this, sbn));
+        } catch (Exception ignored) {
+            // a strange notification must never stop the payment reader
+        }
+
         String pkg = sbn.getPackageName();
 
         // Only UPI apps are read. Everything else is ignored right away.
