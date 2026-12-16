@@ -148,12 +148,23 @@ final class PaytmNotesScript {
             "    }\n" +
             "    return '';\n" +
             "  }\n" +
-            "  function idAfter(ls, labelRe) { return valueWhere(ls, labelRe, function (v) { return ID_RE.test(v); }); }\n" +
+            "  // tolerant: any mask characters are fine, it only needs 5+ letters/digits and a digit\n" +
+            "  function idOk(v) { return v.length <= 40 && /\\d/.test(v) && norm(v).length >= 5 && !/\\s/.test(v.replace(/[^A-Za-z0-9]+/g, '')); }\n" +
+            "  function idAfter(ls, labelRe) { return valueWhere(ls, labelRe, idOk); }\n" +
+            "  // Looks like a payment's details screen even if the id line cannot be parsed\n" +
+            "  function looksLikeDetail() {\n" +
+            "    var t = bodyText();\n" +
+            "    return /Payment Option|Settlement Details|Other Details|Payment Details|Amount Details/i.test(t) || !!commentOnPage();\n" +
+            "  }\n" +
+            "  function commentOnPage() {\n" +
+            "    var m = bodyText().match(/Comment\\s*:?\\s*(GSC[A-Za-z0-9._\\/\\-]*)/i);\n" +
+            "    return m ? cleanNote(m[1]) : '';\n" +
+            "  }\n" +
             "\n" +
             "  // A payment's detail screen = a \"Transaction ID\" line followed by an id-looking value\n" +
             "  // (contains digits, no spaces). A search filter that merely says \"Transaction ID\" does not count.\n" +
             "  function isDetailPage() {\n" +
-            "    return !!document.body && !!idAfter(pageLines(), /^Transaction ID\\s*:?/i);\n" +
+            "    return !!document.body && looksLikeDetail();\n" +
             "  }\n" +
             "\n" +
             "  // What the open details screen says right now (null if it is not a details screen yet)\n" +
@@ -328,21 +339,26 @@ final class PaytmNotesScript {
             "    if (auto.wait) {\n" +
             "      var w = auto.wait;\n" +
             "      if (w.phase === 'open') {\n" +
-            "        var d = readDetail();\n" +
-            "        if (d && d.note) {                                   // comment is there: save it, leave at once\n" +
-            "          remember(d.ids, d.note, d.amt, true);\n" +
+            "        var d = null;\n" +
+            "        var shown = looksLikeDetail();\n" +
+            "        // if the id line can't be parsed, use the id of the row that was tapped\n" +
+            "        var dids = [w.key];\n" +
+            "        var dnote = shown ? commentOnPage() : '';\n" +
+            "        var damt = d ? d.amt : '';\n" +
+            "        if (shown && dnote) {                                // comment is there: save it, leave at once\n" +
+            "          remember(dids, dnote, damt, true);\n" +
             "          w.phase = 'back'; w.at = now;\n" +
             "          try { history.back(); } catch (e) { }\n" +
-            "        } else if (d) {                                      // details open, no comment (yet)\n" +
+            "        } else if (shown) {                                  // details open, no comment (yet)\n" +
             "          if (!w.seenAt) w.seenAt = now;\n" +
-            "          if (now - w.seenAt > 400) {                        // short look, then skip\n" +
-            "            remember(d.ids, '', d.amt, true);                // remembered as \"none\", not asked again\n" +
+            "          if (now - w.seenAt > 1000) {                       // short look, then skip\n" +
+            "            remember(dids, '', damt, true);                  // remembered as \"none\", not asked again\n" +
             "            w.phase = 'back'; w.at = now;\n" +
             "            try { history.back(); } catch (e) { }\n" +
             "          }\n" +
             "        } else if (now - w.at > 8000) {                      // did not open: skip this row, no retry\n" +
             "          auto.wait = null;\n" +
-            "          if (++auto.fails >= 3) stop('Notes: could not open payments (tapped ' + auto.lastTap + ', page ' + (location.href === auto.listUrl ? 'did not change' : 'changed') + ')');\n" +
+            "          if (++auto.fails >= 3) stop('Notes: could not open payments (tapped ' + auto.lastTap + ', detail ' + looksLikeDetail() + ', page ' + (location.href === auto.listUrl ? 'did not change' : 'changed') + ')');\n" +
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
             "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
