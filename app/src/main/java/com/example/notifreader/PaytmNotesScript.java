@@ -337,15 +337,20 @@ final class PaytmNotesScript {
             "  // The page's own back arrow (small icon at the top left). Using it keeps the filter,\n" +
             "  // unlike history.back() which can land on the filter page.\n" +
             "  function findBackArrow() {\n" +
-            "    var best = null, bestScore = 1e9;\n" +
-            "    var els = document.body.querySelectorAll('svg,img,button,a,i,span,div,[role=button]');\n" +
-            "    for (var i = 0; i < els.length; i++) {\n" +
-            "      var r = els[i].getBoundingClientRect();\n" +
-            "      if (r.width < 14 || r.height < 14 || r.width > 70 || r.height > 70) continue;\n" +
-            "      if (r.top < 0 || r.top > 220 || r.left > 110) continue;\n" +
-            "      if (((els[i].textContent || '').trim()).length > 3) continue;   // icon only, no words\n" +
-            "      var score = r.left + r.top * 0.2;\n" +
-            "      if (score < bestScore) { bestScore = score; best = { el: els[i], x: r.left + r.width / 2, y: r.top + r.height / 2 }; }\n" +
+            "    // Probe the top-left corner of the screen and keep the smallest icon-sized element that is\n" +
+            "    // really under the probe point (so what we press is what a finger would hit).\n" +
+            "    var best = null, bestArea = 1e9, seen = [];\n" +
+            "    for (var y = 6; y <= 130; y += 8) {\n" +
+            "      for (var x = 6; x <= 110; x += 8) {\n" +
+            "        var el = document.elementFromPoint(x, y);\n" +
+            "        if (!el || seen.indexOf(el) >= 0) continue;\n" +
+            "        seen.push(el);\n" +
+            "        var r = el.getBoundingClientRect();\n" +
+            "        if (r.width < 12 || r.height < 12 || r.width > 80 || r.height > 80) continue;\n" +
+            "        if (((el.textContent || '').trim()).length > 3) continue;   // icon only, no words\n" +
+            "        var area = r.width * r.height;\n" +
+            "        if (area < bestArea) { bestArea = area; best = { el: el, x: r.left + r.width / 2, y: r.top + r.height / 2 }; }\n" +
+            "      }\n" +
             "    }\n" +
             "    return best;\n" +
             "  }\n" +
@@ -353,7 +358,7 @@ final class PaytmNotesScript {
             "    var c = null;\n" +
             "    try { c = findBackArrow(); } catch (e) { }\n" +
             "    if (c) {\n" +
-            "      w.how = 'arrow';\n" +
+            "      w.how = 'arrow'; w.diag = (c.el.tagName || '?') + '@' + Math.round(c.x) + ',' + Math.round(c.y);\n" +
             "      try {\n" +
             "        if (window.GscBridge && window.GscBridge.tap) nativeTap(c.x, c.y);\n" +
             "        else fireTap(c.el, c.x, c.y);\n" +
@@ -401,7 +406,7 @@ final class PaytmNotesScript {
             "        // itself missed, so repeat it once; never fall back to history.back() after the arrow\n" +
             "        // (that went a second step back, onto the filter page). Slow list loads just wait.\n" +
             "        else if (now - w.at > 4000 && !w.retried && isDetailPage()) { w.retried = true; goBack(w); }\n" +
-            "        else if (now - w.at > 20000) stop('Notes: could not return to the list (' + w.how + ')');\n" +
+            "        else if (now - w.at > 20000) stop('Notes: could not return to the list (' + w.how + ' ' + (w.diag || '') + ')');\n" +
             "      }\n" +
             "      return;\n" +
             "    }\n" +
