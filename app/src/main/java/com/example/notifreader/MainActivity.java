@@ -28,8 +28,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.TableLayout;
-import android.widget.TableRow;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -55,11 +54,8 @@ public class MainActivity extends AppCompatActivity {
     // password on Paytm's own page); this app does not touch Paytm credentials.
     private static final String PAYTM_TX_URL = "https://dashboard.paytm.com/next/transactions";
 
-    private TableLayout table;       // received UPI payments
-    private TextView heading;        // "Payments (n)"
-
     // "All notifications" section
-    private LinearLayout paymentsPane, allPane;
+    private LinearLayout allPane;
     private LinearLayout allList;
     private TextView allHeading;
     private boolean showAll = false;
@@ -77,11 +73,13 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout rootView, topButtons, tabsRow;
     private Button fullBtn;
     private boolean webFull = false;
-    private String notesJs;   // PaytmNotesScript: shows note + amount on every Paytm row
+    private String notesJs;   // PaytmNotesScript: shows comment + amount on every Paytm row
+    // Random per run. The notes script gets it, so only that script can use the GscBridge calls.
+    private final String bridgeToken = UUID.randomUUID().toString();
 
-    private static final int TAB_PAY = 0, TAB_ALL = 1, TAB_WEB = 2;
-    private int currentTab = TAB_PAY;
-    private Button tabPay, tabAll, tabWeb;
+    private static final int TAB_ALL = 1, TAB_WEB = 2;
+    private int currentTab = TAB_WEB;
+    private Button tabAll, tabWeb;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -126,43 +124,21 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(0, 24, 0, 0);
-        tabPay = new Button(this);
-        tabPay.setText("Payments");
-        tabPay.setOnClickListener(v -> showTab(TAB_PAY));
-        tabAll = new Button(this);
-        tabAll.setText("All notifications");
-        tabAll.setOnClickListener(v -> showTab(TAB_ALL));
         tabWeb = new Button(this);
         tabWeb.setText("Website");
         tabWeb.setOnClickListener(v -> showTab(TAB_WEB));
-        tabs.addView(tabPay, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        tabs.addView(tabAll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabAll = new Button(this);
+        tabAll.setText("All notifications");
+        tabAll.setOnClickListener(v -> showTab(TAB_ALL));
         tabs.addView(tabWeb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(tabAll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabsRow = tabs;
-        for (Button b : new Button[]{tabPay, tabAll, tabWeb}) {
+        for (Button b : new Button[]{tabWeb, tabAll}) {
             b.setTextSize(12f);
             b.setSingleLine(true);   // no more "NOTIFICATI / ONS" wrapping
         }
 
-        // ── section 1: received UPI payments ──
-        heading = new TextView(this);
-        heading.setTextSize(18f);
-        heading.setTypeface(null, Typeface.BOLD);
-        heading.setPadding(0, 32, 0, 0);
-
-        table = new TableLayout(this);
-        table.setStretchAllColumns(true);
-        table.setPadding(0, 24, 0, 0);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(table);
-
-        paymentsPane = new LinearLayout(this);
-        paymentsPane.setOrientation(LinearLayout.VERTICAL);
-        paymentsPane.addView(heading);
-        paymentsPane.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // ── section 2: every notification, with all its data ──
+        // ── section: every notification, with all its data ──
         allHeading = new TextView(this);
         allHeading.setTextSize(18f);
         allHeading.setTypeface(null, Typeface.BOLD);
@@ -200,7 +176,7 @@ public class MainActivity extends AppCompatActivity {
         allPane.addView(allScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // ── section 3: the website ──
+        // ── section: the website ──
         webPane = new LinearLayout(this);
         webPane.setOrientation(LinearLayout.VERTICAL);
         webPane.addView(buildWebsitePane(), new LinearLayout.LayoutParams(
@@ -214,21 +190,16 @@ public class MainActivity extends AppCompatActivity {
 
         root.addView(topButtons);
         root.addView(tabs);
-        root.addView(paymentsPane, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(allPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(webPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
-        NotificationLog.onChange = () -> runOnUiThread(this::render);
         AllNotificationLog.onChange = () -> runOnUiThread(this::renderAll);
 
-        // The server's answer for each uploaded payment: just redraw
-        ApiClient.setTxListener((status, body) -> render());
-
-        showTab(TAB_PAY);
+        // The Website tab is what opens first
+        showTab(TAB_WEB);
     }
 
     private void askPermissions() {
@@ -239,15 +210,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void showTab(int tab) {
         currentTab = tab;
-        paymentsPane.setVisibility(tab == TAB_PAY ? View.VISIBLE : View.GONE);
         allPane.setVisibility(tab == TAB_ALL ? View.VISIBLE : View.GONE);
         webPane.setVisibility(tab == TAB_WEB ? View.VISIBLE : View.GONE);
-        tabPay.setEnabled(tab != TAB_PAY);   // the selected tab looks disabled
         tabAll.setEnabled(tab != TAB_ALL);
         tabWeb.setEnabled(tab != TAB_WEB);
         showAll = (tab == TAB_ALL);
         applyLayout();
-        render();
         renderAll();
     }
 
@@ -293,12 +261,16 @@ public class MainActivity extends AppCompatActivity {
         s.setSupportZoom(true);                // pinch to zoom if the text is small
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
-        notesJs = PaytmNotesScript.JS;
-        // Lets the Paytm notes script press a row with a real touch (the page ignores
-        // touches made from JavaScript). Only acts while a Paytm page is on screen.
+        notesJs = PaytmNotesScript.JS.replace("__GSC_TOKEN__", bridgeToken);
+        // Two calls for the Paytm notes script. Both need the random token and only act while a
+        // Paytm page is on screen.
+        //  tap    = press a spot with a real touch (the page ignores touches made from JavaScript)
+        //  upload = send one received payment (name, amount, GSC note, time) to the server; this is
+        //           where payments are uploaded now (the notification service no longer does it)
         web.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
-            public void tap(final double x, final double y) {
+            public void tap(final String token, final double x, final double y) {
+                if (!bridgeToken.equals(token)) return;
                 runOnUiThread(() -> {
                     if (web == null || currentTab != TAB_WEB || web.getWidth() == 0) return;
                     if (!isPaytmUrl(web.getUrl())) return;
@@ -319,6 +291,24 @@ public class MainActivity extends AppCompatActivity {
                         web.dispatchTouchEvent(up);
                         up.recycle();
                     }, 60);
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public void upload(final String token, final String name, final String amount,
+                               final String note, final double timeMillis) {
+                if (!bridgeToken.equals(token)) return;
+                runOnUiThread(() -> {
+                    if (web == null || !isPaytmUrl(web.getUrl())) return;
+                    if (amount == null || !amount.matches("[0-9][0-9,]*(\\.[0-9]+)?")) return;
+                    String n = note == null ? "" : note;
+                    if (n.length() > 60 || !(n.isEmpty() || n.matches("(?i)GSC[A-Za-z0-9._/\\-]*"))) return;
+                    String nm = name == null ? "" : name.trim();
+                    if (nm.length() > 60) nm = nm.substring(0, 60);
+                    long now = System.currentTimeMillis();
+                    long t = (long) timeMillis;
+                    if (t <= 0 || t > now + 60000) t = now;
+                    ApiClient.sendTransaction(MainActivity.this, nm, amount, n, t);
                 });
             }
         }, "GscBridge");
@@ -450,57 +440,6 @@ public class MainActivity extends AppCompatActivity {
         container.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return container;
-    }
-
-    private TextView cell(String text, boolean bold) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(14f);
-        tv.setPadding(8, 12, 8, 4);
-        if (bold) tv.setTypeface(null, Typeface.BOLD);
-        return tv;
-    }
-
-    private void render() {
-        heading.setText("Payments (" + NotificationLog.items.size() + ")");
-        table.removeAllViews();
-
-        // Source | Name | Amount | Note
-        TableRow header = new TableRow(this);
-        header.addView(cell("Source", true));
-        header.addView(cell("Name", true));
-        header.addView(cell("Amount", true));
-        header.addView(cell("Note", true));
-        table.addView(header);
-
-        if (NotificationLog.items.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No UPI payments recorded yet.");
-            empty.setPadding(8, 24, 8, 8);
-            table.addView(empty);
-            return;
-        }
-
-        for (NotificationLog.Entry e : NotificationLog.items) {
-            TableRow row = new TableRow(this);
-            row.addView(cell(e.source, false));
-            row.addView(cell(e.name.isEmpty() ? "-" : e.name, false));
-            row.addView(cell(e.amount, true));
-            row.addView(cell(e.note.isEmpty() ? "-" : e.note, false));
-            table.addView(row);
-
-            TableRow timeRow = new TableRow(this);
-            TextView time = new TextView(this);
-            time.setText(e.time);
-            time.setTextSize(12f);
-            time.setAlpha(0.6f);
-            time.setPadding(8, 0, 8, 20);
-            TableRow.LayoutParams lp = new TableRow.LayoutParams();
-            lp.span = 4;
-            time.setLayoutParams(lp);
-            timeRow.addView(time);
-            table.addView(timeRow);
-        }
     }
 
     // ── "All notifications" ──────────────────────────────────────────
@@ -648,15 +587,12 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         if (web != null) web.onResume();
         ApiClient.flushPending(this);   // retry any uploads that failed earlier
-        if (table != null) render();    // the service may have saved new ones meanwhile
         if (allList != null) renderAll();
     }
 
     @Override
     protected void onDestroy() {
-        NotificationLog.onChange = null;
         AllNotificationLog.onChange = null;
-        ApiClient.setTxListener(null);
         if (web != null) { web.destroy(); web = null; }
         super.onDestroy();
     }

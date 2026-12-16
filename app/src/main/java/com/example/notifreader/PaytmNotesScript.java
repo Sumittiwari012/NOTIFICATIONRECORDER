@@ -2,10 +2,11 @@ package com.example.notifreader;
 
 /**
  * JavaScript injected into Paytm dashboard pages inside the Website tab's WebView.
- * It shows the transaction comment (GSC...) and amount above every row of the
- * Transactions list. Each payment without a known comment is opened ONCE: the comment
- * is read as soon as it shows (or the payment is skipped if it has none), then it goes back.
+ * For every row of the Transactions list it shows THAT payment's own comment (whatever it
+ * says, or "none") and amount. Each payment not read yet is opened ONCE, its comment is read,
+ * the payment is uploaded through the app (GscBridge.upload) and the page goes back.
  * Built into the app, so there is no separate file to place anywhere.
+ * "__GSC_TOKEN__" is replaced by MainActivity with a random per-run value.
  */
 final class PaytmNotesScript {
     private PaytmNotesScript() { }
@@ -15,114 +16,29 @@ final class PaytmNotesScript {
             "  if (window.__gscNotesInstalled) return;\n" +
             "  window.__gscNotesInstalled = true;\n" +
             "\n" +
-            "  var STORE = '__gsc_notes_v2';\n" +
-            "  var NOTE_RE = /GSC[A-Za-z0-9._\\/\\-]*/i;\n" +
-            "  var RUPEE = '\\u20B9';\n" +
-            "  var ZW = '\\u200B';   // invisible prefix: our bar's text must never match Paytm's own \"Comment:\" label\n" +
+            "  var TOKEN = '__GSC_TOKEN__';          // filled in by the app; page scripts do not know it\n" +
+            "  var BR = window.GscBridge;            // kept in a local so a page script cannot swap it later\n" +
+            "  var STORE = '__gsc_notes_v3';         // v3: keyed by the full visible Txn ID (old caches are ignored)\n" +
+            "  var RUPEE = '₹';\n" +
+            "  var ZW = '​';   // invisible prefix: our bar's text must never match Paytm's own \"Comment:\" label\n" +
+            "  var GSC_RE = /(?:^|[^A-Za-z0-9])(GSC[A-Za-z0-9._\\/\\-]*)/i;\n" +
             "  var cache = {};\n" +
             "  try { cache = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { cache = {}; }\n" +
             "\n" +
             "  function save() {\n" +
             "    try {\n" +
             "      var keys = Object.keys(cache);\n" +
-            "      if (keys.length > 800) keys.slice(0, keys.length - 800).forEach(function (k) { delete cache[k]; });\n" +
+            "      if (keys.length > 1500) keys.slice(0, keys.length - 1500).forEach(function (k) { delete cache[k]; });\n" +
             "      localStorage.setItem(STORE, JSON.stringify(cache));\n" +
             "    } catch (e) { }\n" +
             "  }\n" +
             "  function cleanNote(s) { return String(s).replace(/[._\\/\\-]+$/, ''); }\n" +
             "  function norm(s) { return String(s).replace(/[^A-Za-z0-9]/g, ''); }\n" +
-            "  function keyOf(id) { var n = norm(id); return n.length >= 5 ? n.slice(-5).toLowerCase() : null; }\n" +
+            "  // One payment = one key = the whole visible part of its Txn ID (e.g. \"923313\" from \"*****923313\").\n" +
+            "  // (The old key was the last 5 characters of \"...923313Copy\" = \"3copy\", so many rows shared one key.)\n" +
+            "  function keyOf(id) { var n = norm(id).replace(/copy$/i, '').toLowerCase(); return n.length >= 4 ? n : null; }\n" +
             "\n" +
-            "  // note = '' with checked=true means \"opened, this payment has no GSC note\"\n" +
-            "  function remember(ids, note, amount, checked) {\n" +
-            "    var changed = false;\n" +
-            "    ids.forEach(function (id) {\n" +
-            "      var k = keyOf(id);\n" +
-            "      if (!k) return;\n" +
-            "      var old = cache[k];\n" +
-            "      if (old && old.note && !note) return;               // never replace a real note with \"none\"\n" +
-            "      var rec = { note: note || '', amount: amount || (old && old.amount) || '', checked: !!(note || checked) };\n" +
-            "      if (!old || old.note !== rec.note || old.amount !== rec.amount || old.checked !== rec.checked) {\n" +
-            "        cache[k] = rec; changed = true;\n" +
-            "      }\n" +
-            "    });\n" +
-            "    if (changed) save();\n" +
-            "    return changed;\n" +
-            "  }\n" +
-            "\n" +
-            "  // ── A. learn from Paytm's own JSON responses ──────────────────────\n" +
-            "  function idsOf(o) {\n" +
-            "    var out = [];\n" +
-            "    Object.keys(o).forEach(function (k) {\n" +
-            "      var v = o[k];\n" +
-            "      if ((typeof v === 'string' || typeof v === 'number') && /txn|trans|order|rrn|utr|ref|^id$/i.test(k)) {\n" +
-            "        var s = norm(v);\n" +
-            "        if (s.length >= 6) out.push(s);\n" +
-            "      }\n" +
-            "    });\n" +
-            "    return out;\n" +
-            "  }\n" +
-            "  function amountOf(o) {\n" +
-            "    var a = '';\n" +
-            "    Object.keys(o).forEach(function (k) {\n" +
-            "      var v = o[k];\n" +
-            "      if (!a && (typeof v === 'string' || typeof v === 'number') && /amount|amt/i.test(k) && /^[0-9.,]+$/.test(String(v)))\n" +
-            "        a = RUPEE + v;\n" +
-            "    });\n" +
-            "    return a;\n" +
-            "  }\n" +
-            "  function attribute(chain, note) {\n" +
-            "    for (var j = chain.length - 1; j >= 0 && j >= chain.length - 5; j--) {\n" +
-            "      var o = chain[j];\n" +
-            "      if (!o || Array.isArray(o)) continue;\n" +
-            "      var ids = idsOf(o);\n" +
-            "      if (ids.length) return remember(ids, note, amountOf(o), true);\n" +
-            "    }\n" +
-            "    return false;\n" +
-            "  }\n" +
-            "  function scanJson(root) {\n" +
-            "    var visits = 0, changed = false;\n" +
-            "    (function visit(node, chain, depth) {\n" +
-            "      if (++visits > 30000 || depth > 14) return;\n" +
-            "      if (typeof node === 'string') {\n" +
-            "        var m = node.match(NOTE_RE);\n" +
-            "        if (m && attribute(chain, cleanNote(m[0]))) changed = true;\n" +
-            "        return;\n" +
-            "      }\n" +
-            "      if (node === null || typeof node !== 'object') return;\n" +
-            "      var next = chain.concat([node]);\n" +
-            "      Object.keys(node).forEach(function (k) { visit(node[k], next, depth + 1); });\n" +
-            "    })(root, [], 0);\n" +
-            "    if (changed) schedule();\n" +
-            "  }\n" +
-            "  function handleText(t) {\n" +
-            "    if (!t || t.length > 5000000 || !/gsc/i.test(t)) return;\n" +
-            "    try { scanJson(JSON.parse(t)); } catch (e) { }\n" +
-            "  }\n" +
-            "  var origFetch = window.fetch;\n" +
-            "  if (origFetch) {\n" +
-            "    window.fetch = function () {\n" +
-            "      var p = origFetch.apply(this, arguments);\n" +
-            "      try {\n" +
-            "        p.then(function (r) {\n" +
-            "          try { r.clone().text().then(handleText).catch(function () { }); } catch (e) { }\n" +
-            "        }).catch(function () { });\n" +
-            "      } catch (e) { }\n" +
-            "      return p;\n" +
-            "    };\n" +
-            "  }\n" +
-            "  var origSend = XMLHttpRequest.prototype.send;\n" +
-            "  XMLHttpRequest.prototype.send = function () {\n" +
-            "    this.addEventListener('load', function () {\n" +
-            "      try {\n" +
-            "        if (this.responseType === '' || this.responseType === 'text') handleText(this.responseText);\n" +
-            "        else if (this.responseType === 'json' && this.response) scanJson(this.response);\n" +
-            "      } catch (e) { }\n" +
-            "    });\n" +
-            "    return origSend.apply(this, arguments);\n" +
-            "  };\n" +
-            "\n" +
-            "  // ── B. learn from the payment detail screen ───────────────────────\n" +
+            "  // ── reading the payment details screen ────────────────────────────\n" +
             "  function bodyText() { return document.body ? (document.body.innerText || document.body.textContent || '') : ''; }\n" +
             "  function pageLines() {\n" +
             "    return bodyText().split('\\n').map(function (s) { return s.trim(); }).filter(Boolean);\n" +
@@ -137,58 +53,77 @@ final class PaytmNotesScript {
             "    }\n" +
             "    return '';\n" +
             "  }\n" +
-            "  var ID_RE = /^[*\\u2022]*(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{5,}$/;      // masked id such as *****923313\n" +
-            "  function valueWhere(ls, labelRe, test) {\n" +
+            "  // The text of the \"Comment:\" row, whatever it says. null = there is no Comment row at all.\n" +
+            "  function commentValue(ls) {\n" +
             "    for (var i = 0; i < ls.length; i++) {\n" +
-            "      if (!labelRe.test(ls[i])) continue;\n" +
-            "      var rest = ls[i].replace(labelRe, '').replace(/\\s*Copy\\s*$/i, '').trim();\n" +
+            "      var m = ls[i].match(/^Comment\\b\\s*:?\\s*(.*)$/i);\n" +
+            "      if (!m) continue;\n" +
+            "      var rest = m[1].replace(/\\s*Copy\\s*$/i, '').trim();\n" +
+            "      if (rest) return rest;\n" +
             "      var next = (ls[i + 1] || '').replace(/\\s*Copy\\s*$/i, '').trim();\n" +
-            "      if (rest && test(rest)) return rest;\n" +
-            "      if (!rest && next && test(next)) return next;\n" +
+            "      if (next && !/:\\s*$/.test(next) && !/^(Copy|Response Code|Other Details)$/i.test(next)) return next;\n" +
+            "      return '';\n" +
             "    }\n" +
-            "    return '';\n" +
+            "    return null;\n" +
             "  }\n" +
-            "  // tolerant: any mask characters are fine, it only needs 5+ letters/digits and a digit\n" +
-            "  function idOk(v) { return v.length <= 40 && /\\d/.test(v) && norm(v).length >= 5 && !/\\s/.test(v.replace(/[^A-Za-z0-9]+/g, '')); }\n" +
-            "  function idAfter(ls, labelRe) { return valueWhere(ls, labelRe, idOk); }\n" +
-            "  // Looks like a payment's details screen even if the id line cannot be parsed\n" +
             "  function looksLikeDetail() {\n" +
-            "    var t = bodyText();\n" +
-            "    return /Payment Option|Settlement Details|Other Details|Payment Details|Amount Details/i.test(t) || !!commentOnPage();\n" +
+            "    return /Payment Option|Settlement Details|Other Details|Payment Details|Amount Details/i.test(bodyText());\n" +
             "  }\n" +
-            "  function commentOnPage() {\n" +
-            "    var m = bodyText().match(/Comment\\s*:?\\s*(GSC[A-Za-z0-9._\\/\\-]*)/i);\n" +
-            "    return m ? cleanNote(m[1]) : '';\n" +
+            "  function isDetailPage() { return !!document.body && looksLikeDetail(); }\n" +
+            "\n" +
+            "  var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };\n" +
+            "  function parseWhen(t) {   // \"15 Dec 2026, 09:32 pm\" -> milliseconds (0 if not found)\n" +
+            "    var m = t.match(/(\\d{1,2})\\s+([A-Za-z]{3})[A-Za-z]*\\s+(\\d{4}),?\\s+(\\d{1,2}):(\\d{2})\\s*([AaPp][Mm])/);\n" +
+            "    if (!m) return 0;\n" +
+            "    var mon = MONTHS[m[2].toLowerCase()];\n" +
+            "    if (mon === undefined) return 0;\n" +
+            "    var h = parseInt(m[4], 10) % 12 + (/p/i.test(m[6]) ? 12 : 0);\n" +
+            "    return new Date(parseInt(m[3], 10), mon, parseInt(m[1], 10), h, parseInt(m[5], 10)).getTime();\n" +
             "  }\n" +
             "\n" +
-            "  // A payment's detail screen = a \"Transaction ID\" line followed by an id-looking value\n" +
-            "  // (contains digits, no spaces). A search filter that merely says \"Transaction ID\" does not count.\n" +
-            "  function isDetailPage() {\n" +
-            "    return !!document.body && looksLikeDetail();\n" +
-            "  }\n" +
-            "\n" +
-            "  // What the open details screen says right now (null if it is not a details screen yet)\n" +
             "  function readDetail() {\n" +
-            "    var ls = pageLines();\n" +
-            "    var ids = [];\n" +
-            "    [/^Transaction ID\\s*:?/i, /^Order ID\\s*:?/i].forEach(function (re) {\n" +
-            "      var v = idAfter(ls, re);\n" +
-            "      if (v) ids.push(v);\n" +
-            "    });\n" +
-            "    if (!idAfter(ls, /^Transaction ID\\s*:?/i)) return null;      // not a payment details screen\n" +
-            "    var c = valueWhere(ls, /^Comment\\s*:?/i, function (v) { return NOTE_RE.test(v); });\n" +
-            "    var m = c && c.match(NOTE_RE);\n" +
-            "    var amt = valueAfter(ls, /^Payment Amount\\s*:?/i) || valueAfter(ls, /^Settled Amount\\s*:?/i);\n" +
-            "    return { ids: ids, note: m ? cleanNote(m[0]) : '', amt: amt ? amt.replace(/\\s+/g, '') : '' };\n" +
+            "    var ls = pageLines(), t = ls.join('\\n');\n" +
+            "    var amtLine = valueAfter(ls, /^Payment Amount\\s*:?/i) || valueAfter(ls, /^Settled Amount\\s*:?/i);\n" +
+            "    var am = amtLine.match(/[0-9][0-9,]*(?:\\.[0-9]+)?/);\n" +
+            "    var from = '';\n" +
+            "    for (var i = 0; i < ls.length - 1; i++) if (/^FROM$/i.test(ls[i])) { from = ls[i + 1]; break; }\n" +
+            "    return {\n" +
+            "      comment: commentValue(ls),\n" +
+            "      amount: am ? am[0].replace(/,/g, '') : '',\n" +
+            "      from: from.slice(0, 60),\n" +
+            "      when: parseWhen(t),\n" +
+            "      received: /Payment Received/i.test(t) || (/Payment Amount/i.test(t) && !/refund/i.test(t))\n" +
+            "    };\n" +
             "  }\n" +
-            "  // Saves a comment if the details screen shows one (used when you open a payment yourself)\n" +
-            "  function scrapeDetail() {\n" +
-            "    var d = readDetail();\n" +
-            "    return d && d.note ? remember(d.ids, d.note, d.amt, true) : false;\n" +
+            "  function noteOf(comment) { var m = comment && comment.match(GSC_RE); return m ? cleanNote(m[1]) : ''; }\n" +
+            "\n" +
+            "  // Saves what this ONE payment's screen says, and uploads the payment once (the app queues and\n" +
+            "  // retries the upload; the server matches it to the QR request by the GSC note).\n" +
+            "  function finish(key, d, rowAmt) {\n" +
+            "    var amount = d.amount || String(rowAmt || '').replace(/[^0-9.]/g, '');\n" +
+            "    var old = cache[key] || {};\n" +
+            "    var sent = !!old.sent;\n" +
+            "    if (!sent && d.received && amount && BR && BR.upload) {\n" +
+            "      try { BR.upload(TOKEN, d.from || '', amount, noteOf(d.comment), d.when || Date.now()); sent = true; } catch (e) { }\n" +
+            "    }\n" +
+            "    cache[key] = { comment: d.comment || '', amount: amount ? RUPEE + amount : (old.amount || ''), checked: true, sent: sent };\n" +
+            "    save();\n" +
             "  }\n" +
             "\n" +
-            "  // ── C. rows of the Transactions list ──────────────────────────────\n" +
-            "  var ROW_RE = /^Txn ID\\s*:?\\s*[*\\u2022\\s]*([A-Za-z0-9]+)\\s*(?:Copy)?$/i;\n" +
+            "  // When you open a payment yourself: learn it too (only if its own Transaction ID can be read)\n" +
+            "  function scrapeDetail() {\n" +
+            "    if (auto.wait || !looksLikeDetail()) return;\n" +
+            "    var ls = pageLines();\n" +
+            "    var v = valueAfter(ls, /^Transaction ID\\s*:?/i);\n" +
+            "    var k = v ? keyOf(v) : null;\n" +
+            "    if (!k || (cache[k] && cache[k].checked)) return;\n" +
+            "    var d = readDetail();\n" +
+            "    if (d.comment === null) return;\n" +
+            "    finish(k, d, '');\n" +
+            "  }\n" +
+            "\n" +
+            "  // ── rows of the Transactions list ─────────────────────────────────\n" +
+            "  var ROW_RE = /^Txn ID\\s*:?\\s*[*•\\s]*([A-Za-z0-9]+?)\\s*(?:Copy)?$/i;\n" +
             "\n" +
             "  function findRows() {\n" +
             "    var out = [];\n" +
@@ -219,16 +154,8 @@ final class PaytmNotesScript {
             "    return row;\n" +
             "  }\n" +
             "  function rowAmount(row) {\n" +
-            "    var m = (row.textContent || '').match(/\\u20B9\\s?[0-9][0-9,]*(?:\\.[0-9]+)?/);\n" +
+            "    var m = (row.textContent || '').match(/₹\\s?[0-9][0-9,]*(?:\\.[0-9]+)?/);\n" +
             "    return m ? m[0].replace(/\\s+/g, '') : '';\n" +
-            "  }\n" +
-            "  function clickTarget(row) {\n" +
-            "    var all = row.querySelectorAll('*');\n" +
-            "    for (var i = 0; i < all.length; i++) {\n" +
-            "      var t = (all[i].textContent || '').trim();\n" +
-            "      if (/^\\u20B9\\s?[0-9][0-9,.]*$/.test(t) && !all[i].children.length) return all[i];\n" +
-            "    }\n" +
-            "    return row;\n" +
             "  }\n" +
             "\n" +
             "  var auto = { tried: {}, wait: null, fails: 0, stopped: false };\n" +
@@ -243,6 +170,11 @@ final class PaytmNotesScript {
             "      } catch (e) { }\n" +
             "    });\n" +
             "  }\n" +
+            "  // Real touch through the app (a trusted event; the page ignores JS-made clicks)\n" +
+            "  function nativeTap(x, y) {\n" +
+            "    var vv = window.visualViewport, sc = vv ? vv.scale : 1, dpr = window.devicePixelRatio || 1;\n" +
+            "    BR.tap(TOKEN, (x - (vv ? vv.offsetLeft : 0)) * sc * dpr, (y - (vv ? vv.offsetTop : 0)) * sc * dpr);\n" +
+            "  }\n" +
             "  // The element that holds the amount (the \"₹1\" text), found even if \"₹\" and \"1\" are separate\n" +
             "  function amountEl(row) {\n" +
             "    try {\n" +
@@ -252,8 +184,7 @@ final class PaytmNotesScript {
             "    } catch (e) { }\n" +
             "    return row;\n" +
             "  }\n" +
-            "  // ONE tap per row: scroll it into view, then press exactly where the amount is on screen,\n" +
-            "  // so whatever element really is under a finger there receives the tap (and its parents).\n" +
+            "  // ONE tap per row: scroll it into view, then press exactly where the amount is on screen\n" +
             "  function openRow(r) {\n" +
             "    var row = rowOf(r.el);\n" +
             "    var t = amountEl(row);\n" +
@@ -266,79 +197,17 @@ final class PaytmNotesScript {
             "      if (hit && row.contains(hit)) el = hit;\n" +
             "    } catch (e) { }\n" +
             "    auto.lastTap = (el.tagName || '?') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '');\n" +
-            "    // Real touch from the app (trusted event) on even tries; the JS-made events on odd tries / no bridge\n" +
-            "    var useNative = !!(window.GscBridge && window.GscBridge.tap) && (auto.fails % 2 === 0);\n" +
+            "    var useNative = !!(BR && BR.tap) && (auto.fails % 2 === 0);   // real touch first, JS events on odd tries\n" +
             "    auto.lastTap = (useNative ? 'native ' : 'js ') + auto.lastTap;\n" +
             "    if (useNative) {\n" +
-            "      try {\n" +
-            "        var vv = window.visualViewport, sc = vv ? vv.scale : 1, dpr = window.devicePixelRatio || 1;\n" +
-            "        var px = (x - (vv ? vv.offsetLeft : 0)) * sc * dpr, py = (y - (vv ? vv.offsetTop : 0)) * sc * dpr;\n" +
-            "        window.GscBridge.tap(px, py);\n" +
-            "      } catch (e) { fireTap(el, x, y); }\n" +
+            "      try { nativeTap(x, y); } catch (e) { fireTap(el, x, y); }\n" +
             "    } else {\n" +
             "      fireTap(el, x, y);\n" +
             "    }\n" +
             "  }\n" +
             "\n" +
-            "  function setBadge(anchor, id) {\n" +
-            "    var row = rowOf(anchor);\n" +
-            "    var info = cache[keyOf(id)];\n" +
-            "    var amount = rowAmount(row) || (info && info.amount) || '';\n" +
-            "    var badge = row.previousElementSibling;\n" +
-            "    if (!badge || !badge.classList || !badge.classList.contains('gsc-badge')) {\n" +
-            "      badge = document.createElement('div');\n" +
-            "      badge.className = 'gsc-badge';\n" +
-            "      badge.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;'\n" +
-            "        + 'margin:10px 0 6px;padding:10px 12px;border-left:5px solid #00a884;'\n" +
-            "        + 'background:rgba(0,168,132,.20);border-radius:6px;color:#e9edef;word-break:break-all;';\n" +
-            "      var l = document.createElement('span'), r = document.createElement('span');\n" +
-            "      l.style.cssText = 'font-size:17px;font-weight:700;';\n" +
-            "      r.style.cssText = 'font-size:17px;font-weight:700;white-space:nowrap;';\n" +
-            "      badge.appendChild(l); badge.appendChild(r);\n" +
-            "      row.insertAdjacentElement('beforebegin', badge);\n" +
-            "    }\n" +
-            "    var left;\n" +
-            "    if (info && info.note) left = ZW + 'Comment: ' + info.note;\n" +
-            "    else if (info && info.checked) left = ZW + 'Comment: none';\n" +
-            "    else if (auto.tried[keyOf(id)] && !(auto.wait && auto.wait.key === keyOf(id)))\n" +
-            "      left = ZW + 'Comment: \\u2014 (could not open, tap to view)';   // tried once, skipped\n" +
-            "    else left = ZW + (auto.stopped ? 'Comment: \\u2014 (open once to load)' : 'Comment: loading\\u2026');\n" +
-            "    if (badge.children[0].textContent !== left) badge.children[0].textContent = left;\n" +
-            "    if (badge.children[1].textContent !== amount) badge.children[1].textContent = amount;\n" +
-            "    badge.style.opacity = (info && (info.note || info.checked)) ? '1' : '0.7';\n" +
-            "  }\n" +
-            "\n" +
-            "  function setStatus(t) {\n" +
-            "    if (!document.body) return;\n" +
-            "    var s = document.getElementById('gsc-status');\n" +
-            "    if (!s) {\n" +
-            "      s = document.createElement('div');\n" +
-            "      s.id = 'gsc-status';\n" +
-            "      s.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:4px 10px;'\n" +
-            "        + 'background:rgba(0,0,0,.75);color:#9fe3d1;font:12px sans-serif;border-radius:12px;pointer-events:none;';\n" +
-            "      document.body.appendChild(s);\n" +
-            "    }\n" +
-            "    if (s.textContent !== t) s.textContent = t;\n" +
-            "  }\n" +
-            "\n" +
-            "  function annotate(rows) { rows.forEach(function (r) { setBadge(r.el, r.id); }); }\n" +
-            "\n" +
-            "  // ── D. open each payment that has no note yet, read it, come back ──\n" +
-            "  var lastTouch = 0;\n" +
-            "  ['touchstart', 'touchmove', 'wheel', 'mousedown'].forEach(function (ev) {\n" +
-            "    document.addEventListener(ev, function () { lastTouch = Date.now(); }, { passive: true, capture: true });\n" +
-            "  });\n" +
-            "\n" +
-            "  // Real touch through the app (falls back to JS events)\n" +
-            "  function nativeTap(x, y) {\n" +
-            "    var vv = window.visualViewport, sc = vv ? vv.scale : 1, dpr = window.devicePixelRatio || 1;\n" +
-            "    window.GscBridge.tap((x - (vv ? vv.offsetLeft : 0)) * sc * dpr, (y - (vv ? vv.offsetTop : 0)) * sc * dpr);\n" +
-            "  }\n" +
-            "  // The page's own back arrow (small icon at the top left). Using it keeps the filter,\n" +
-            "  // unlike history.back() which can land on the filter page.\n" +
+            "  // The page's own back arrow (small icon at the top left): keeps the filter, unlike history.back()\n" +
             "  function findBackArrow() {\n" +
-            "    // Probe the top-left corner of the screen and keep the smallest icon-sized element that is\n" +
-            "    // really under the probe point (so what we press is what a finger would hit).\n" +
             "    var best = null, bestArea = 1e9, seen = [];\n" +
             "    for (var y = 6; y <= 130; y += 8) {\n" +
             "      for (var x = 6; x <= 110; x += 8) {\n" +
@@ -360,7 +229,7 @@ final class PaytmNotesScript {
             "    if (c) {\n" +
             "      w.how = 'arrow'; w.diag = (c.el.tagName || '?') + '@' + Math.round(c.x) + ',' + Math.round(c.y);\n" +
             "      try {\n" +
-            "        if (window.GscBridge && window.GscBridge.tap) nativeTap(c.x, c.y);\n" +
+            "        if (BR && BR.tap) nativeTap(c.x, c.y);\n" +
             "        else fireTap(c.el, c.x, c.y);\n" +
             "        return;\n" +
             "      } catch (e) { }\n" +
@@ -368,6 +237,56 @@ final class PaytmNotesScript {
             "    w.how = 'history';\n" +
             "    try { history.back(); } catch (e) { }\n" +
             "  }\n" +
+            "\n" +
+            "  // ── the bar above every row: THIS payment's own comment and amount ──\n" +
+            "  function setBadge(anchor, id) {\n" +
+            "    var row = rowOf(anchor);\n" +
+            "    var key = keyOf(id);\n" +
+            "    var info = key ? cache[key] : null;\n" +
+            "    var amount = rowAmount(row) || (info && info.amount) || '';\n" +
+            "    var badge = row.previousElementSibling;\n" +
+            "    if (!badge || !badge.classList || !badge.classList.contains('gsc-badge')) {\n" +
+            "      badge = document.createElement('div');\n" +
+            "      badge.className = 'gsc-badge';\n" +
+            "      badge.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;'\n" +
+            "        + 'margin:10px 0 6px;padding:10px 12px;border-left:5px solid #00a884;'\n" +
+            "        + 'background:rgba(0,168,132,.20);border-radius:6px;color:#e9edef;word-break:break-all;';\n" +
+            "      var l = document.createElement('span'), r = document.createElement('span');\n" +
+            "      l.style.cssText = 'font-size:17px;font-weight:700;';\n" +
+            "      r.style.cssText = 'font-size:17px;font-weight:700;white-space:nowrap;';\n" +
+            "      badge.appendChild(l); badge.appendChild(r);\n" +
+            "      row.insertAdjacentElement('beforebegin', badge);\n" +
+            "    }\n" +
+            "    var left;\n" +
+            "    if (info && info.checked) left = ZW + 'Comment: ' + (info.comment || 'none');\n" +
+            "    else if (key && auto.tried[key] && !(auto.wait && auto.wait.key === key))\n" +
+            "      left = ZW + 'Comment: — (could not open, tap to view)';   // tried once, skipped\n" +
+            "    else left = ZW + (auto.stopped ? 'Comment: — (open once to load)' : 'Comment: loading…');\n" +
+            "    if (badge.children[0].textContent !== left) badge.children[0].textContent = left;\n" +
+            "    if (badge.children[1].textContent !== amount) badge.children[1].textContent = amount;\n" +
+            "    badge.style.opacity = (info && info.checked) ? '1' : '0.7';\n" +
+            "  }\n" +
+            "\n" +
+            "  function setStatus(t) {\n" +
+            "    if (!document.body) return;\n" +
+            "    var s = document.getElementById('gsc-status');\n" +
+            "    if (!s) {\n" +
+            "      s = document.createElement('div');\n" +
+            "      s.id = 'gsc-status';\n" +
+            "      s.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:4px 10px;'\n" +
+            "        + 'background:rgba(0,0,0,.75);color:#9fe3d1;font:12px sans-serif;border-radius:12px;pointer-events:none;';\n" +
+            "      document.body.appendChild(s);\n" +
+            "    }\n" +
+            "    if (s.textContent !== t) s.textContent = t;\n" +
+            "  }\n" +
+            "\n" +
+            "  function annotate(rows) { rows.forEach(function (r) { setBadge(r.el, r.id); }); }\n" +
+            "\n" +
+            "  // ── open each payment not read yet, read its comment, upload it, come back ──\n" +
+            "  var lastTouch = 0;\n" +
+            "  ['touchstart', 'touchmove', 'wheel', 'mousedown'].forEach(function (ev) {\n" +
+            "    document.addEventListener(ev, function () { lastTouch = Date.now(); }, { passive: true, capture: true });\n" +
+            "  });\n" +
             "\n" +
             "  function stop(msg) { auto.stopped = true; auto.wait = null; setStatus(msg); schedule(); }\n" +
             "\n" +
@@ -379,32 +298,23 @@ final class PaytmNotesScript {
             "    if (auto.wait) {\n" +
             "      var w = auto.wait;\n" +
             "      if (w.phase === 'open') {\n" +
-            "        var d = null;\n" +
-            "        var shown = looksLikeDetail();\n" +
-            "        // if the id line can't be parsed, use the id of the row that was tapped\n" +
-            "        var dids = [w.key];\n" +
-            "        var dnote = shown ? commentOnPage() : '';\n" +
-            "        var damt = d ? d.amt : '';\n" +
-            "        if (shown && dnote) {                                // comment is there: save it, leave at once\n" +
-            "          remember(dids, dnote, damt, true);\n" +
-            "          w.phase = 'back'; w.at = now;\n" +
-            "          goBack(w);\n" +
-            "        } else if (shown) {                                  // details open, no comment (yet)\n" +
+            "        if (looksLikeDetail()) {\n" +
             "          if (!w.seenAt) w.seenAt = now;\n" +
-            "          if (now - w.seenAt > 1000) {                       // short look, then skip\n" +
-            "            remember(dids, '', damt, true);                  // remembered as \"none\", not asked again\n" +
+            "          var d = readDetail();\n" +
+            "          var isThis = norm(bodyText()).toLowerCase().indexOf(w.key) >= 0;   // screen shows THIS payment's id\n" +
+            "          // read as soon as its Comment row is there; no Comment row after a short look = no comment\n" +
+            "          if ((d.comment !== null && isThis) || now - w.seenAt > 2000) {\n" +
+            "            finish(w.key, d, w.amount);\n" +
             "            w.phase = 'back'; w.at = now;\n" +
             "            goBack(w);\n" +
             "          }\n" +
             "        } else if (now - w.at > 8000) {                      // did not open: skip this row, no retry\n" +
             "          auto.wait = null;\n" +
-            "          if (++auto.fails >= 3) stop('Notes: could not open payments (tapped ' + auto.lastTap + ', detail ' + looksLikeDetail() + ', page ' + (location.href === auto.listUrl ? 'did not change' : 'changed') + ')');\n" +
+            "          if (++auto.fails >= 3) stop('Notes: could not open payments (tapped ' + auto.lastTap + ', page ' + (location.href === auto.listUrl ? 'did not change' : 'changed') + ')');\n" +
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
             "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
-            "        // Only ONE back action per payment. If the detail page is still showing after 4s the tap\n" +
-            "        // itself missed, so repeat it once; never fall back to history.back() after the arrow\n" +
-            "        // (that went a second step back, onto the filter page). Slow list loads just wait.\n" +
+            "        // Only ONE back action per payment; repeat it once if the detail screen is still showing after 4s\n" +
             "        else if (now - w.at > 4000 && !w.retried && isDetailPage()) { w.retried = true; goBack(w); }\n" +
             "        else if (now - w.at > 20000) stop('Notes: could not return to the list (' + w.how + ' ' + (w.diag || '') + ')');\n" +
             "      }\n" +
@@ -416,17 +326,17 @@ final class PaytmNotesScript {
             "    var known = 0, pending = [];\n" +
             "    rows.forEach(function (r) {\n" +
             "      var k = keyOf(r.id);\n" +
-            "      if (cache[k]) known++;\n" +
+            "      if (k && cache[k] && cache[k].checked) known++;\n" +
             "      else if (k && !auto.tried[k]) pending.push(r);\n" +
             "    });\n" +
-            "    setStatus('Notes: ' + known + '/' + rows.length + (pending.length ? ' loading\\u2026' : ' \\u2713'));\n" +
+            "    setStatus('Notes: ' + known + '/' + rows.length + (pending.length ? ' loading…' : ' ✓'));\n" +
             "    if (!pending.length) return;\n" +
             "    if (now - lastTouch < 2500) return;\n" +
             "\n" +
             "    if (isDetailPage()) return;                           // a payment is already open (you opened it)\n" +
             "    var r = pending[0], k = keyOf(r.id);\n" +
             "    auto.tried[k] = true;\n" +
-            "    auto.wait = { phase: 'open', at: now, key: k };\n" +
+            "    auto.wait = { phase: 'open', at: now, key: k, amount: rowAmount(rowOf(r.el)) };\n" +
             "    try { openRow(r); } catch (e) { auto.wait = null; }\n" +
             "  }\n" +
             "\n" +
@@ -436,7 +346,7 @@ final class PaytmNotesScript {
             "    timer = null;\n" +
             "    try {\n" +
             "      if (!document.body) return;\n" +
-            "      if (/Comment/i.test(document.body.textContent || '')) scrapeDetail();\n" +
+            "      scrapeDetail();\n" +
             "      annotate(findRows());\n" +
             "    } catch (e) { }\n" +
             "  }\n" +
