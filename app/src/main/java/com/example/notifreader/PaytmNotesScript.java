@@ -397,9 +397,11 @@ final class PaytmNotesScript {
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
             "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
-            "        else if (now - w.at > 3000 && !w.hb) { w.hb = true; try { history.back(); } catch (e) { } }\n" +
-            "        else if (now - w.at > 7000 && !w.reloaded && auto.listUrl) { w.reloaded = true; try { location.href = auto.listUrl; } catch (e) { } }\n" +
-            "        else if (now - w.at > 12000) stop('Notes: could not return to the list');\n" +
+            "        // Only ONE back action per payment. If the detail page is still showing after 4s the tap\n" +
+            "        // itself missed, so repeat it once; never fall back to history.back() after the arrow\n" +
+            "        // (that went a second step back, onto the filter page). Slow list loads just wait.\n" +
+            "        else if (now - w.at > 4000 && !w.retried && isDetailPage()) { w.retried = true; goBack(w); }\n" +
+            "        else if (now - w.at > 20000) stop('Notes: could not return to the list (' + w.how + ')');\n" +
             "      }\n" +
             "      return;\n" +
             "    }\n" +
