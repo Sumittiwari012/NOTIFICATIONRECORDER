@@ -255,7 +255,18 @@ final class PaytmNotesScript {
             "      if (hit && row.contains(hit)) el = hit;\n" +
             "    } catch (e) { }\n" +
             "    auto.lastTap = (el.tagName || '?') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '');\n" +
-            "    fireTap(el, x, y);\n" +
+            "    // Real touch from the app (trusted event) on even tries; the JS-made events on odd tries / no bridge\n" +
+            "    var useNative = !!(window.GscBridge && window.GscBridge.tap) && (auto.fails % 2 === 0);\n" +
+            "    auto.lastTap = (useNative ? 'native ' : 'js ') + auto.lastTap;\n" +
+            "    if (useNative) {\n" +
+            "      try {\n" +
+            "        var vv = window.visualViewport, sc = vv ? vv.scale : 1, dpr = window.devicePixelRatio || 1;\n" +
+            "        var px = (x - (vv ? vv.offsetLeft : 0)) * sc * dpr, py = (y - (vv ? vv.offsetTop : 0)) * sc * dpr;\n" +
+            "        window.GscBridge.tap(px, py);\n" +
+            "      } catch (e) { fireTap(el, x, y); }\n" +
+            "    } else {\n" +
+            "      fireTap(el, x, y);\n" +
+            "    }\n" +
             "  }\n" +
             "\n" +
             "  function setBadge(anchor, id) {\n" +

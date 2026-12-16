@@ -294,6 +294,34 @@ public class MainActivity extends AppCompatActivity {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         notesJs = PaytmNotesScript.JS;
+        // Lets the Paytm notes script press a row with a real touch (the page ignores
+        // touches made from JavaScript). Only acts while a Paytm page is on screen.
+        web.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface
+            public void tap(final double x, final double y) {
+                runOnUiThread(() -> {
+                    if (web == null || currentTab != TAB_WEB || web.getWidth() == 0) return;
+                    if (!isPaytmUrl(web.getUrl())) return;
+                    final float fx = (float) x, fy = (float) y;
+                    if (fx < 0 || fy < 0 || fx > web.getWidth() || fy > web.getHeight()) return;
+                    final long t = android.os.SystemClock.uptimeMillis();
+                    android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                            t, t, android.view.MotionEvent.ACTION_DOWN, fx, fy, 0);
+                    down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                    web.dispatchTouchEvent(down);
+                    down.recycle();
+                    web.postDelayed(() -> {
+                        if (web == null) return;
+                        android.view.MotionEvent up = android.view.MotionEvent.obtain(
+                                t, android.os.SystemClock.uptimeMillis(),
+                                android.view.MotionEvent.ACTION_UP, fx, fy, 0);
+                        up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                        web.dispatchTouchEvent(up);
+                        up.recycle();
+                    }, 60);
+                });
+            }
+        }, "GscBridge");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
