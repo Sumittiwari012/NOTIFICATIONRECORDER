@@ -3,8 +3,9 @@ package com.example.notifreader;
 /**
  * JavaScript injected into Paytm dashboard pages inside the Website tab's WebView.
  * It shows the transaction comment (GSC...) and amount above every row of the
- * Transactions list, opening each payment in the background to read its comment,
- * then coming back. Built into the app, so there is no separate file to place anywhere.
+ * Transactions list. Each payment without a known comment is opened ONCE: the comment
+ * is read as soon as it shows (or the payment is skipped if it has none), then it goes back.
+ * Built into the app, so there is no separate file to place anywhere.
  */
 final class PaytmNotesScript {
     private PaytmNotesScript() { }
@@ -141,22 +142,25 @@ final class PaytmNotesScript {
             "    return !!document.body && /Transaction ID/i.test(document.body.textContent || '') && findRows().length === 0;\n" +
             "  }\n" +
             "\n" +
-            "  function scrapeDetail(markEmpty) {\n" +
-            "    if (!isDetailPage()) return false;\n" +
+            "  // What the open details screen says right now (null if it is not a details screen yet)\n" +
+            "  function readDetail() {\n" +
+            "    if (!isDetailPage()) return null;\n" +
             "    var ls = pageLines();\n" +
             "    var ids = [];\n" +
             "    [/^Transaction ID\\s*:?/i, /^Order ID\\s*:?/i].forEach(function (re) {\n" +
             "      var v = valueAfter(ls, re);\n" +
             "      if (v) ids.push(v);\n" +
             "    });\n" +
-            "    if (!ids.length) return false;\n" +
+            "    if (!ids.length) return null;\n" +
             "    var c = valueAfter(ls, /^Comment\\s*:?/i);\n" +
             "    var m = c && c.match(NOTE_RE);\n" +
             "    var amt = valueAfter(ls, /^Payment Amount\\s*:?/i) || valueAfter(ls, /^Settled Amount\\s*:?/i);\n" +
-            "    amt = amt ? amt.replace(/\\s+/g, '') : '';\n" +
-            "    if (m) return remember(ids, cleanNote(m[0]), amt, true);\n" +
-            "    if (markEmpty) return remember(ids, '', amt, true);\n" +
-            "    return false;\n" +
+            "    return { ids: ids, note: m ? cleanNote(m[0]) : '', amt: amt ? amt.replace(/\\s+/g, '') : '' };\n" +
+            "  }\n" +
+            "  // Saves a comment if the details screen shows one (used when you open a payment yourself)\n" +
+            "  function scrapeDetail() {\n" +
+            "    var d = readDetail();\n" +
+            "    return d && d.note ? remember(d.ids, d.note, d.amt, true) : false;\n" +
             "  }\n" +
             "\n" +
             "  // ── C. rows of the Transactions list ──────────────────────────────\n" +
@@ -214,11 +218,9 @@ final class PaytmNotesScript {
             "      } catch (e) { }\n" +
             "    });\n" +
             "  }\n" +
-            "  function openRow(r, attempt) {\n" +
-            "    var row = rowOf(r.el);\n" +
-            "    if (attempt === 1) clickTarget(row).click();\n" +
-            "    else if (attempt === 2) fireTap(clickTarget(row));\n" +
-            "    else fireTap(row);\n" +
+            "  // ONE tap per row, as a full press/release/click so the page cannot ignore it\n" +
+            "  function openRow(r) {\n" +
+            "    fireTap(clickTarget(rowOf(r.el)));\n" +
             "  }\n" +
             "\n" +
             "  function setBadge(anchor, id) {\n" +
@@ -241,6 +243,8 @@ final class PaytmNotesScript {
             "    var left;\n" +
             "    if (info && info.note) left = 'Comment: ' + info.note;\n" +
             "    else if (info && info.checked) left = 'Comment: none';\n" +
+            "    else if (auto.tried[keyOf(id)] && !(auto.wait && auto.wait.key === keyOf(id)))\n" +
+            "      left = 'Comment: \\u2014 (could not open, tap to view)';   // tried once, skipped\n" +
             "    else left = auto.stopped ? 'Comment: \\u2014 (open once to load)' : 'Comment: loading\\u2026';\n" +
             "    if (badge.children[0].textContent !== left) badge.children[0].textContent = left;\n" +
             "    if (badge.children[1].textContent !== amount) badge.children[1].textContent = amount;\n" +
@@ -274,27 +278,25 @@ final class PaytmNotesScript {
             "    if (auto.stopped || !document.body) return;\n" +
             "    var rows = findRows();\n" +
             "    var now = Date.now();\n" +
-            "    var onDetail = rows.length === 0 && /Transaction ID/i.test(document.body.textContent || '');\n" +
             "\n" +
             "    if (auto.wait) {\n" +
             "      var w = auto.wait;\n" +
             "      if (w.phase === 'open') {\n" +
-            "        if (onDetail) {\n" +
+            "        var d = readDetail();\n" +
+            "        if (d && d.note) {                                   // comment is there: save it, leave at once\n" +
+            "          remember(d.ids, d.note, d.amt, true);\n" +
+            "          w.phase = 'back'; w.at = now;\n" +
+            "          try { history.back(); } catch (e) { }\n" +
+            "        } else if (d) {                                      // details open, no comment (yet)\n" +
             "          if (!w.seenAt) w.seenAt = now;\n" +
-            "          if (now - w.seenAt > 800) {\n" +
-            "            scrapeDetail(true);\n" +
+            "          if (now - w.seenAt > 400) {                        // short look, then skip\n" +
+            "            remember(d.ids, '', d.amt, true);                // remembered as \"none\", not asked again\n" +
             "            w.phase = 'back'; w.at = now;\n" +
             "            try { history.back(); } catch (e) { }\n" +
             "          }\n" +
-            "        } else if (now - w.at > 4000) {\n" +
-            "          if (w.attempt < 3 && w.row) {                       // try a different way of tapping\n" +
-            "            w.attempt++; w.at = now;\n" +
-            "            setStatus('Notes: opening a payment (try ' + w.attempt + ')\\u2026');\n" +
-            "            try { openRow(w.row, w.attempt); } catch (e) { }\n" +
-            "          } else {\n" +
-            "            auto.wait = null;\n" +
-            "            if (++auto.fails >= 3) stop('Notes: could not open payments');\n" +
-            "          }\n" +
+            "        } else if (now - w.at > 3000) {                      // did not open: skip this row, no retry\n" +
+            "          auto.wait = null;\n" +
+            "          if (++auto.fails >= 3) stop('Notes: could not open payments');\n" +
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
             "        if (rows.length > 0) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
@@ -320,8 +322,8 @@ final class PaytmNotesScript {
             "\n" +
             "    var r = pending[0], k = keyOf(r.id);\n" +
             "    auto.tried[k] = true;\n" +
-            "    auto.wait = { phase: 'open', at: now, key: k, attempt: 1, row: r };\n" +
-            "    try { openRow(r, 1); } catch (e) { auto.wait = null; }\n" +
+            "    auto.wait = { phase: 'open', at: now, key: k };\n" +
+            "    try { openRow(r); } catch (e) { auto.wait = null; }\n" +
             "  }\n" +
             "\n" +
             "  // ── run ───────────────────────────────────────────────────────────\n" +
@@ -330,7 +332,7 @@ final class PaytmNotesScript {
             "    timer = null;\n" +
             "    try {\n" +
             "      if (!document.body) return;\n" +
-            "      if (/Comment/i.test(document.body.textContent || '')) scrapeDetail(false);\n" +
+            "      if (/Comment/i.test(document.body.textContent || '')) scrapeDetail();\n" +
             "      annotate(findRows());\n" +
             "    } catch (e) { }\n" +
             "  }\n" +
@@ -338,9 +340,8 @@ final class PaytmNotesScript {
             "\n" +
             "  try { new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { }\n" +
             "  setInterval(tick, 2000);\n" +
-            "  setInterval(function () { try { step(); } catch (e) { } }, 1000);\n" +
+            "  setInterval(function () { try { step(); } catch (e) { } }, 250);\n" +
             "  schedule();\n" +
             "  window.__gscDebug = { cache: cache, auto: auto };\n" +
-            "})();\n" +
-            "\n";
+            "})();\n";
 }
