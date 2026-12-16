@@ -35,8 +35,6 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -79,7 +77,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout rootView, topButtons, tabsRow;
     private Button fullBtn;
     private boolean webFull = false;
-    private String notesJs;   // assets/paytm_notes.js: shows note + amount on every Paytm row
+    private String notesJs;   // PaytmNotesScript: shows note + amount on every Paytm row
 
     private static final int TAB_PAY = 0, TAB_ALL = 1, TAB_WEB = 2;
     private int currentTab = TAB_PAY;
@@ -264,18 +262,6 @@ public class MainActivity extends AppCompatActivity {
         if (fullBtn != null) fullBtn.setText(webFull ? "Exit full screen" : "Full screen");
     }
 
-    private String loadNotesJs() {
-        try (InputStream in = getAssets().open("paytm_notes.js")) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            return out.toString("UTF-8");
-        } catch (Exception e) {
-            return null;   // file missing: the page still works, just without the note badges
-        }
-    }
-
     private boolean isPaytmUrl(String url) {
         String h = url == null ? null : Uri.parse(url).getHost();
         return h != null && (h.equals("paytm.com") || h.endsWith(".paytm.com"));
@@ -307,7 +293,7 @@ public class MainActivity extends AppCompatActivity {
         s.setSupportZoom(true);                // pinch to zoom if the text is small
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
-        notesJs = loadNotesJs();
+        notesJs = PaytmNotesScript.JS;
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
