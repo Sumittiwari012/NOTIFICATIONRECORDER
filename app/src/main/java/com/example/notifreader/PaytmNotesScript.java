@@ -18,6 +18,7 @@ final class PaytmNotesScript {
             "  var STORE = '__gsc_notes_v2';\n" +
             "  var NOTE_RE = /GSC[A-Za-z0-9._\\/\\-]*/i;\n" +
             "  var RUPEE = '\\u20B9';\n" +
+            "  var ZW = '\\u200B';   // invisible prefix: our bar's text must never match Paytm's own \"Comment:\" label\n" +
             "  var cache = {};\n" +
             "  try { cache = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { cache = {}; }\n" +
             "\n" +
@@ -136,23 +137,35 @@ final class PaytmNotesScript {
             "    }\n" +
             "    return '';\n" +
             "  }\n" +
-            "  // A payment's detail screen = has a \"Transaction ID\" label AND no list rows on screen.\n" +
-            "  // (The list page can contain those words elsewhere, e.g. in a search filter.)\n" +
+            "  var ID_RE = /^[*\\u2022]*(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{5,}$/;      // masked id such as *****923313\n" +
+            "  function valueWhere(ls, labelRe, test) {\n" +
+            "    for (var i = 0; i < ls.length; i++) {\n" +
+            "      if (!labelRe.test(ls[i])) continue;\n" +
+            "      var rest = ls[i].replace(labelRe, '').replace(/\\s*Copy\\s*$/i, '').trim();\n" +
+            "      var next = (ls[i + 1] || '').replace(/\\s*Copy\\s*$/i, '').trim();\n" +
+            "      if (rest && test(rest)) return rest;\n" +
+            "      if (!rest && next && test(next)) return next;\n" +
+            "    }\n" +
+            "    return '';\n" +
+            "  }\n" +
+            "  function idAfter(ls, labelRe) { return valueWhere(ls, labelRe, function (v) { return ID_RE.test(v); }); }\n" +
+            "\n" +
+            "  // A payment's detail screen = a \"Transaction ID\" line followed by an id-looking value\n" +
+            "  // (contains digits, no spaces). A search filter that merely says \"Transaction ID\" does not count.\n" +
             "  function isDetailPage() {\n" +
-            "    return !!document.body && /Transaction ID/i.test(document.body.textContent || '') && findRows().length === 0;\n" +
+            "    return !!document.body && !!idAfter(pageLines(), /^Transaction ID\\s*:?/i);\n" +
             "  }\n" +
             "\n" +
             "  // What the open details screen says right now (null if it is not a details screen yet)\n" +
             "  function readDetail() {\n" +
-            "    if (!isDetailPage()) return null;\n" +
             "    var ls = pageLines();\n" +
             "    var ids = [];\n" +
             "    [/^Transaction ID\\s*:?/i, /^Order ID\\s*:?/i].forEach(function (re) {\n" +
-            "      var v = valueAfter(ls, re);\n" +
+            "      var v = idAfter(ls, re);\n" +
             "      if (v) ids.push(v);\n" +
             "    });\n" +
-            "    if (!ids.length) return null;\n" +
-            "    var c = valueAfter(ls, /^Comment\\s*:?/i);\n" +
+            "    if (!idAfter(ls, /^Transaction ID\\s*:?/i)) return null;      // not a payment details screen\n" +
+            "    var c = valueWhere(ls, /^Comment\\s*:?/i, function (v) { return NOTE_RE.test(v); });\n" +
             "    var m = c && c.match(NOTE_RE);\n" +
             "    var amt = valueAfter(ls, /^Payment Amount\\s*:?/i) || valueAfter(ls, /^Settled Amount\\s*:?/i);\n" +
             "    return { ids: ids, note: m ? cleanNote(m[0]) : '', amt: amt ? amt.replace(/\\s+/g, '') : '' };\n" +
@@ -210,17 +223,39 @@ final class PaytmNotesScript {
             "  var auto = { tried: {}, wait: null, fails: 0, stopped: false };\n" +
             "\n" +
             "  // Full touch-like event sequence, for pages that ignore a plain .click()\n" +
-            "  function fireTap(el) {\n" +
+            "  function fireTap(el, x, y) {\n" +
             "    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (type) {\n" +
             "      try {\n" +
             "        var Ev = type.indexOf('pointer') === 0 && window.PointerEvent ? window.PointerEvent : MouseEvent;\n" +
-            "        el.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, view: window }));\n" +
+            "        el.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, view: window,\n" +
+            "          clientX: x || 0, clientY: y || 0, button: 0, pointerType: 'touch', isPrimary: true }));\n" +
             "      } catch (e) { }\n" +
             "    });\n" +
             "  }\n" +
-            "  // ONE tap per row, as a full press/release/click so the page cannot ignore it\n" +
+            "  // The element that holds the amount (the \"₹1\" text), found even if \"₹\" and \"1\" are separate\n" +
+            "  function amountEl(row) {\n" +
+            "    try {\n" +
+            "      var w = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, null);\n" +
+            "      var n;\n" +
+            "      while ((n = w.nextNode())) if (n.nodeValue.indexOf(RUPEE) >= 0 && n.parentElement) return n.parentElement;\n" +
+            "    } catch (e) { }\n" +
+            "    return row;\n" +
+            "  }\n" +
+            "  // ONE tap per row: scroll it into view, then press exactly where the amount is on screen,\n" +
+            "  // so whatever element really is under a finger there receives the tap (and its parents).\n" +
             "  function openRow(r) {\n" +
-            "    fireTap(clickTarget(rowOf(r.el)));\n" +
+            "    var row = rowOf(r.el);\n" +
+            "    var t = amountEl(row);\n" +
+            "    try { if (t.scrollIntoView) t.scrollIntoView({ block: 'center' }); } catch (e) { }\n" +
+            "    var x = 0, y = 0, el = t;\n" +
+            "    try {\n" +
+            "      var b = t.getBoundingClientRect();\n" +
+            "      x = b.left + Math.min(b.width / 2, 30); y = b.top + b.height / 2;\n" +
+            "      var hit = document.elementFromPoint(x, y);\n" +
+            "      if (hit && row.contains(hit)) el = hit;\n" +
+            "    } catch (e) { }\n" +
+            "    auto.lastTap = (el.tagName || '?') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '');\n" +
+            "    fireTap(el, x, y);\n" +
             "  }\n" +
             "\n" +
             "  function setBadge(anchor, id) {\n" +
@@ -241,11 +276,11 @@ final class PaytmNotesScript {
             "      row.insertAdjacentElement('beforebegin', badge);\n" +
             "    }\n" +
             "    var left;\n" +
-            "    if (info && info.note) left = 'Comment: ' + info.note;\n" +
-            "    else if (info && info.checked) left = 'Comment: none';\n" +
+            "    if (info && info.note) left = ZW + 'Comment: ' + info.note;\n" +
+            "    else if (info && info.checked) left = ZW + 'Comment: none';\n" +
             "    else if (auto.tried[keyOf(id)] && !(auto.wait && auto.wait.key === keyOf(id)))\n" +
-            "      left = 'Comment: \\u2014 (could not open, tap to view)';   // tried once, skipped\n" +
-            "    else left = auto.stopped ? 'Comment: \\u2014 (open once to load)' : 'Comment: loading\\u2026';\n" +
+            "      left = ZW + 'Comment: \\u2014 (could not open, tap to view)';   // tried once, skipped\n" +
+            "    else left = ZW + (auto.stopped ? 'Comment: \\u2014 (open once to load)' : 'Comment: loading\\u2026');\n" +
             "    if (badge.children[0].textContent !== left) badge.children[0].textContent = left;\n" +
             "    if (badge.children[1].textContent !== amount) badge.children[1].textContent = amount;\n" +
             "    badge.style.opacity = (info && (info.note || info.checked)) ? '1' : '0.7';\n" +
@@ -294,12 +329,12 @@ final class PaytmNotesScript {
             "            w.phase = 'back'; w.at = now;\n" +
             "            try { history.back(); } catch (e) { }\n" +
             "          }\n" +
-            "        } else if (now - w.at > 3000) {                      // did not open: skip this row, no retry\n" +
+            "        } else if (now - w.at > 8000) {                      // did not open: skip this row, no retry\n" +
             "          auto.wait = null;\n" +
-            "          if (++auto.fails >= 3) stop('Notes: could not open payments');\n" +
+            "          if (++auto.fails >= 3) stop('Notes: could not open payments (tapped ' + auto.lastTap + ', page ' + (location.href === auto.listUrl ? 'did not change' : 'changed') + ')');\n" +
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
-            "        if (rows.length > 0) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
+            "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
             "        else if (now - w.at > 3000 && !w.reloaded && auto.listUrl) {\n" +
             "          w.reloaded = true;                                  // history.back() did nothing: reload the list\n" +
             "          try { location.href = auto.listUrl; } catch (e) { }\n" +
@@ -320,6 +355,7 @@ final class PaytmNotesScript {
             "    if (!pending.length) return;\n" +
             "    if (now - lastTouch < 2500) return;\n" +
             "\n" +
+            "    if (isDetailPage()) return;                           // a payment is already open (you opened it)\n" +
             "    var r = pending[0], k = keyOf(r.id);\n" +
             "    auto.tried[k] = true;\n" +
             "    auto.wait = { phase: 'open', at: now, key: k };\n" +
