@@ -35,6 +35,8 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -73,6 +75,12 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingMic;
 
+    // Layout pieces that shrink/hide so the Website section gets the screen
+    private LinearLayout rootView, topButtons, tabsRow;
+    private Button fullBtn;
+    private boolean webFull = false;
+    private String notesJs;   // assets/paytm_notes.js: shows note + amount on every Paytm row
+
     private static final int TAB_PAY = 0, TAB_ALL = 1, TAB_WEB = 2;
     private int currentTab = TAB_PAY;
     private Button tabPay, tabAll, tabWeb;
@@ -94,6 +102,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 96, 48, 48);
+        rootView = root;
 
         Button grant = new Button(this);
         grant.setText("Grant notification access");
@@ -131,6 +140,11 @@ public class MainActivity extends AppCompatActivity {
         tabs.addView(tabPay, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabs.addView(tabAll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabs.addView(tabWeb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabsRow = tabs;
+        for (Button b : new Button[]{tabPay, tabAll, tabWeb}) {
+            b.setTextSize(12f);
+            b.setSingleLine(true);   // no more "NOTIFICATI / ONS" wrapping
+        }
 
         // ── section 1: received UPI payments ──
         heading = new TextView(this);
@@ -194,9 +208,13 @@ public class MainActivity extends AppCompatActivity {
         webPane.addView(buildWebsitePane(), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        root.addView(grant);
-        root.addView(battery);
-        root.addView(logout);
+        topButtons = new LinearLayout(this);
+        topButtons.setOrientation(LinearLayout.VERTICAL);
+        topButtons.addView(grant);
+        topButtons.addView(battery);
+        topButtons.addView(logout);
+
+        root.addView(topButtons);
         root.addView(tabs);
         root.addView(paymentsPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -230,8 +248,41 @@ public class MainActivity extends AppCompatActivity {
         tabAll.setEnabled(tab != TAB_ALL);
         tabWeb.setEnabled(tab != TAB_WEB);
         showAll = (tab == TAB_ALL);
+        applyLayout();
         render();
         renderAll();
+    }
+
+    // On the Website tab the three setup buttons are hidden and the padding is
+    // trimmed, so the page gets most of the screen. "Full screen" also hides the tabs.
+    private void applyLayout() {
+        boolean web = currentTab == TAB_WEB;
+        topButtons.setVisibility(web ? View.GONE : View.VISIBLE);
+        tabsRow.setVisibility(web && webFull ? View.GONE : View.VISIBLE);
+        if (web) rootView.setPadding(16, 16, 16, 16);
+        else rootView.setPadding(48, 96, 48, 48);
+        if (fullBtn != null) fullBtn.setText(webFull ? "Exit full screen" : "Full screen");
+    }
+
+    private String loadNotesJs() {
+        try (InputStream in = getAssets().open("paytm_notes.js")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } catch (Exception e) {
+            return null;   // file missing: the page still works, just without the note badges
+        }
+    }
+
+    private boolean isPaytmUrl(String url) {
+        String h = url == null ? null : Uri.parse(url).getHost();
+        return h != null && (h.equals("paytm.com") || h.endsWith(".paytm.com"));
+    }
+
+    private void injectNotes(WebView v, String url) {
+        if (notesJs != null && isPaytmUrl(url)) v.evaluateJavascript(notesJs, null);
     }
 
     // ── "Website" ─────────────────────────────────────────────────────
@@ -253,6 +304,10 @@ public class MainActivity extends AppCompatActivity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSupportZoom(true);                // pinch to zoom if the text is small
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        notesJs = loadNotesJs();
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -271,6 +326,26 @@ public class MainActivity extends AppCompatActivity {
                 // wa.me (call buttons), maps, tel: ... open in the right app
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
                 return true;
+            }
+
+            // Paytm pages: add the note + amount badges. Injected at several points of
+            // the page load because the transaction list can arrive at any of them.
+            @Override
+            public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
+                super.onPageStarted(v, url, icon);
+                injectNotes(v, url);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView v, String url) {
+                super.onPageCommitVisible(v, url);
+                injectNotes(v, url);
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                super.onPageFinished(v, url);
+                injectNotes(v, url);
             }
 
             @Override
@@ -341,10 +416,19 @@ public class MainActivity extends AppCompatActivity {
         tx.setText("Transactions");
         tx.setOnClickListener(v -> web.loadUrl(PAYTM_TX_URL));
 
+        fullBtn = new Button(this);
+        fullBtn.setText("Full screen");
+        fullBtn.setOnClickListener(v -> { webFull = !webFull; applyLayout(); });
+
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.addView(home, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        nav.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        for (Button b : new Button[]{home, tx, fullBtn}) {
+            b.setTextSize(12f);
+            b.setSingleLine(true);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            nav.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -409,7 +493,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderAll() {
         List<AllNotificationLog.Entry> list = AllNotificationLog.snapshot();
-        tabAll.setText("All notifications (" + list.size() + ")");
+        tabAll.setText("All (" + list.size() + ")");
         if (!showAll) return;   // only draw it while it is on screen
 
         allHeading.setText("All notifications (" + list.size() + ")");
