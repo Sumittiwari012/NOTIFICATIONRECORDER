@@ -329,6 +329,41 @@ final class PaytmNotesScript {
             "    document.addEventListener(ev, function () { lastTouch = Date.now(); }, { passive: true, capture: true });\n" +
             "  });\n" +
             "\n" +
+            "  // Real touch through the app (falls back to JS events)\n" +
+            "  function nativeTap(x, y) {\n" +
+            "    var vv = window.visualViewport, sc = vv ? vv.scale : 1, dpr = window.devicePixelRatio || 1;\n" +
+            "    window.GscBridge.tap((x - (vv ? vv.offsetLeft : 0)) * sc * dpr, (y - (vv ? vv.offsetTop : 0)) * sc * dpr);\n" +
+            "  }\n" +
+            "  // The page's own back arrow (small icon at the top left). Using it keeps the filter,\n" +
+            "  // unlike history.back() which can land on the filter page.\n" +
+            "  function findBackArrow() {\n" +
+            "    var best = null, bestScore = 1e9;\n" +
+            "    var els = document.body.querySelectorAll('svg,img,button,a,i,span,div,[role=button]');\n" +
+            "    for (var i = 0; i < els.length; i++) {\n" +
+            "      var r = els[i].getBoundingClientRect();\n" +
+            "      if (r.width < 14 || r.height < 14 || r.width > 70 || r.height > 70) continue;\n" +
+            "      if (r.top < 0 || r.top > 220 || r.left > 110) continue;\n" +
+            "      if (((els[i].textContent || '').trim()).length > 3) continue;   // icon only, no words\n" +
+            "      var score = r.left + r.top * 0.2;\n" +
+            "      if (score < bestScore) { bestScore = score; best = { el: els[i], x: r.left + r.width / 2, y: r.top + r.height / 2 }; }\n" +
+            "    }\n" +
+            "    return best;\n" +
+            "  }\n" +
+            "  function goBack(w) {\n" +
+            "    var c = null;\n" +
+            "    try { c = findBackArrow(); } catch (e) { }\n" +
+            "    if (c) {\n" +
+            "      w.how = 'arrow';\n" +
+            "      try {\n" +
+            "        if (window.GscBridge && window.GscBridge.tap) nativeTap(c.x, c.y);\n" +
+            "        else fireTap(c.el, c.x, c.y);\n" +
+            "        return;\n" +
+            "      } catch (e) { }\n" +
+            "    }\n" +
+            "    w.how = 'history';\n" +
+            "    try { history.back(); } catch (e) { }\n" +
+            "  }\n" +
+            "\n" +
             "  function stop(msg) { auto.stopped = true; auto.wait = null; setStatus(msg); schedule(); }\n" +
             "\n" +
             "  function step() {\n" +
@@ -348,13 +383,13 @@ final class PaytmNotesScript {
             "        if (shown && dnote) {                                // comment is there: save it, leave at once\n" +
             "          remember(dids, dnote, damt, true);\n" +
             "          w.phase = 'back'; w.at = now;\n" +
-            "          try { history.back(); } catch (e) { }\n" +
+            "          goBack(w);\n" +
             "        } else if (shown) {                                  // details open, no comment (yet)\n" +
             "          if (!w.seenAt) w.seenAt = now;\n" +
             "          if (now - w.seenAt > 1000) {                       // short look, then skip\n" +
             "            remember(dids, '', damt, true);                  // remembered as \"none\", not asked again\n" +
             "            w.phase = 'back'; w.at = now;\n" +
-            "            try { history.back(); } catch (e) { }\n" +
+            "            goBack(w);\n" +
             "          }\n" +
             "        } else if (now - w.at > 8000) {                      // did not open: skip this row, no retry\n" +
             "          auto.wait = null;\n" +
@@ -362,10 +397,9 @@ final class PaytmNotesScript {
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
             "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
-            "        else if (now - w.at > 3000 && !w.reloaded && auto.listUrl) {\n" +
-            "          w.reloaded = true;                                  // history.back() did nothing: reload the list\n" +
-            "          try { location.href = auto.listUrl; } catch (e) { }\n" +
-            "        } else if (now - w.at > 9000) stop('Notes: could not return to the list');\n" +
+            "        else if (now - w.at > 3000 && !w.hb) { w.hb = true; try { history.back(); } catch (e) { } }\n" +
+            "        else if (now - w.at > 7000 && !w.reloaded && auto.listUrl) { w.reloaded = true; try { location.href = auto.listUrl; } catch (e) { } }\n" +
+            "        else if (now - w.at > 12000) stop('Notes: could not return to the list');\n" +
             "      }\n" +
             "      return;\n" +
             "    }\n" +
