@@ -288,12 +288,30 @@ final class PaytmNotesScript {
             "    document.addEventListener(ev, function () { lastTouch = Date.now(); }, { passive: true, capture: true });\n" +
             "  });\n" +
             "\n" +
+            "  function readOne(w, d) {\n" +
+            "    finish(w.key, d, w.amount);\n" +
+            "    auto.last = w.key + ': ' + (d.comment || 'none');\n" +
+            "    w.phase = 'back'; w.at = Date.now();\n" +
+            "    goBack(w);\n" +
+            "  }\n" +
+            "\n" +
+            "  // The list only shows new payments after it is reloaded, so reload it by itself when idle\n" +
+            "  var startedAt = Date.now();\n" +
+            "  var REFRESH_MS = 20000;\n" +
+            "  function maybeRefresh(now) {\n" +
+            "    if (auto.wait || isDetailPage()) return;\n" +
+            "    if (!/transactions/i.test(location.pathname)) return;                 // only on the Transactions page\n" +
+            "    if (now - startedAt < REFRESH_MS || now - lastTouch < 10000) return;  // not while you are using it\n" +
+            "    try { location.reload(); } catch (e) { }\n" +
+            "  }\n" +
+            "\n" +
             "  function stop(msg) { auto.stopped = true; auto.wait = null; setStatus(msg); schedule(); }\n" +
             "\n" +
             "  function step() {\n" +
-            "    if (auto.stopped || !document.body) return;\n" +
-            "    var rows = findRows();\n" +
+            "    if (!document.body) return;\n" +
             "    var now = Date.now();\n" +
+            "    if (auto.stopped) { maybeRefresh(now); return; }   // a refresh also gives it a fresh start\n" +
+            "    var rows = findRows();\n" +
             "\n" +
             "    if (auto.wait) {\n" +
             "      var w = auto.wait;\n" +
@@ -302,11 +320,25 @@ final class PaytmNotesScript {
             "          if (!w.seenAt) w.seenAt = now;\n" +
             "          var d = readDetail();\n" +
             "          var isThis = norm(bodyText()).toLowerCase().indexOf(w.key) >= 0;   // screen shows THIS payment's id\n" +
-            "          // read as soon as its Comment row is there; no Comment row after a short look = no comment\n" +
-            "          if ((d.comment !== null && isThis) || now - w.seenAt > 2000) {\n" +
-            "            finish(w.key, d, w.amount);\n" +
-            "            w.phase = 'back'; w.at = now;\n" +
-            "            goBack(w);\n" +
+            "          var hasOther = /Other Details/i.test(bodyText());                    // the section that holds Comment\n" +
+            "          if (hasOther && !w.otherAt) w.otherAt = now;\n" +
+            "          if (d.comment !== null && isThis) {\n" +
+            "            // its Comment row is there: read it at once\n" +
+            "            readOne(w, d);\n" +
+            "          } else if (w.otherAt && now - w.otherAt > 2000) {\n" +
+            "            // the whole details screen has loaded and still has no Comment row: no comment\n" +
+            "            readOne(w, d);\n" +
+            "          } else if (now - w.seenAt > 8000) {\n" +
+            "            // never finished loading (a new payment can be slow): do not decide \"none\" yet,\n" +
+            "            // try again after the next refresh; after 3 tries give up and call it none\n" +
+            "            var tries = ((cache[w.key] && cache[w.key].tries) || 0) + 1;\n" +
+            "            if (tries >= 3) readOne(w, d);\n" +
+            "            else {\n" +
+            "              cache[w.key] = { comment: '', amount: '', checked: false, sent: false, tries: tries };\n" +
+            "              save();\n" +
+            "              w.phase = 'back'; w.at = now;\n" +
+            "              goBack(w);\n" +
+            "            }\n" +
             "          }\n" +
             "        } else if (now - w.at > 8000) {                      // did not open: skip this row, no retry\n" +
             "          auto.wait = null;\n" +
@@ -321,7 +353,7 @@ final class PaytmNotesScript {
             "      return;\n" +
             "    }\n" +
             "\n" +
-            "    if (rows.length === 0) return;\n" +
+            "    if (rows.length === 0) { maybeRefresh(now); return; }\n" +
             "    if (!auto.listUrl) auto.listUrl = location.href;\n" +
             "    var known = 0, pending = [];\n" +
             "    rows.forEach(function (r) {\n" +
@@ -329,8 +361,9 @@ final class PaytmNotesScript {
             "      if (k && cache[k] && cache[k].checked) known++;\n" +
             "      else if (k && !auto.tried[k]) pending.push(r);\n" +
             "    });\n" +
-            "    setStatus('Notes: ' + known + '/' + rows.length + (pending.length ? ' loading…' : ' ✓'));\n" +
-            "    if (!pending.length) return;\n" +
+            "    setStatus('Notes: ' + known + '/' + rows.length + (pending.length ? ' loading…' : ' ✓')\n" +
+            "      + (auto.last ? '  ·  ' + auto.last.slice(0, 36) : ''));\n" +
+            "    if (!pending.length) { maybeRefresh(now); return; }\n" +
             "    if (now - lastTouch < 2500) return;\n" +
             "\n" +
             "    if (isDetailPage()) return;                           // a payment is already open (you opened it)\n" +
