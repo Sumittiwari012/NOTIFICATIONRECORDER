@@ -1,17 +1,30 @@
 package com.example.notifreader;
 
 import android.Manifest;
+import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -28,6 +41,20 @@ import java.util.Set;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final int REQ_NOTIF_PERM = 1;   // POST_NOTIFICATIONS (Android 13+)
+    private static final int REQ_MIC = 2;          // RECORD_AUDIO, for voice messages on the website
+    private static final int REQ_FILE = 3;         // the website's own file/attach picker
+
+    // TODO: set this to the customer-facing site this app should open.
+    // Must be https. Only this host (and the two hosts below) load inside the WebView;
+    // everything else (wa.me, maps, tel:, ...) opens in its own app instead.
+    private static final String WEBSITE_URL = "https://example.com/";
+
+    // The Paytm merchant dashboard's transaction list, reachable from the Website
+    // tab with its own button. Logging in there happens the normal way (OTP/
+    // password on Paytm's own page); this app does not touch Paytm credentials.
+    private static final String PAYTM_TX_URL = "https://dashboard.paytm.com/next/transactions";
+
     private TableLayout table;       // received UPI payments
     private TextView heading;        // "Payments (n)"
 
@@ -35,9 +62,20 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout paymentsPane, allPane;
     private LinearLayout allList;
     private TextView allHeading;
-    private Button tabPay, tabAll;
     private boolean showAll = false;
     private final Set<Long> expanded = new HashSet<>();   // cards whose details are open
+
+    // "Website" section
+    private LinearLayout webPane;
+    private WebView web;
+    private String websiteHost;
+    private String paytmHost;
+    private ValueCallback<Uri[]> fileCallback;
+    private PermissionRequest pendingMic;
+
+    private static final int TAB_PAY = 0, TAB_ALL = 1, TAB_WEB = 2;
+    private int currentTab = TAB_PAY;
+    private Button tabPay, tabAll, tabWeb;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -83,12 +121,16 @@ public class MainActivity extends AppCompatActivity {
         tabs.setPadding(0, 24, 0, 0);
         tabPay = new Button(this);
         tabPay.setText("Payments");
-        tabPay.setOnClickListener(v -> showTab(false));
+        tabPay.setOnClickListener(v -> showTab(TAB_PAY));
         tabAll = new Button(this);
         tabAll.setText("All notifications");
-        tabAll.setOnClickListener(v -> showTab(true));
+        tabAll.setOnClickListener(v -> showTab(TAB_ALL));
+        tabWeb = new Button(this);
+        tabWeb.setText("Website");
+        tabWeb.setOnClickListener(v -> showTab(TAB_WEB));
         tabs.addView(tabPay, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabs.addView(tabAll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(tabWeb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         // ── section 1: received UPI payments ──
         heading = new TextView(this);
@@ -146,6 +188,12 @@ public class MainActivity extends AppCompatActivity {
         allPane.addView(allScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // ── section 3: the website ──
+        webPane = new LinearLayout(this);
+        webPane.setOrientation(LinearLayout.VERTICAL);
+        webPane.addView(buildWebsitePane(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
         root.addView(grant);
         root.addView(battery);
         root.addView(logout);
@@ -153,6 +201,8 @@ public class MainActivity extends AppCompatActivity {
         root.addView(paymentsPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(allPane, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(webPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
@@ -162,23 +212,146 @@ public class MainActivity extends AppCompatActivity {
         // The server's answer for each uploaded payment: just redraw
         ApiClient.setTxListener((status, body) -> render());
 
-        showTab(false);
+        showTab(TAB_PAY);
     }
 
     private void askPermissions() {
         if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
         }
     }
 
-    private void showTab(boolean all) {
-        showAll = all;
-        paymentsPane.setVisibility(all ? View.GONE : View.VISIBLE);
-        allPane.setVisibility(all ? View.VISIBLE : View.GONE);
-        tabPay.setEnabled(all);      // the selected tab looks disabled
-        tabAll.setEnabled(!all);
+    private void showTab(int tab) {
+        currentTab = tab;
+        paymentsPane.setVisibility(tab == TAB_PAY ? View.VISIBLE : View.GONE);
+        allPane.setVisibility(tab == TAB_ALL ? View.VISIBLE : View.GONE);
+        webPane.setVisibility(tab == TAB_WEB ? View.VISIBLE : View.GONE);
+        tabPay.setEnabled(tab != TAB_PAY);   // the selected tab looks disabled
+        tabAll.setEnabled(tab != TAB_ALL);
+        tabWeb.setEnabled(tab != TAB_WEB);
+        showAll = (tab == TAB_ALL);
         render();
         renderAll();
+    }
+
+    // ── "Website" ─────────────────────────────────────────────────────
+
+    @SuppressWarnings("SetJavaScriptEnabled")
+    private View buildWebsitePane() {
+        websiteHost = Uri.parse(WEBSITE_URL).getHost();
+        paytmHost = Uri.parse(PAYTM_TX_URL).getHost();
+        // Same backend the app's own API calls go to, so links to it (e.g. a
+        // payment confirmation page) open inside the app too, not in Chrome.
+        String apiHost = Uri.parse(ApiClient.BASE_URL).getHost();
+
+        web = new WebView(this);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);          // localStorage = the site's own saved login
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(web, true);
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                Uri u = r.getUrl();
+                String h = u.getHost();
+                boolean isPaytm = h != null && (h.equals(paytmHost) || h.equals("paytm.com") || h.endsWith(".paytm.com"));
+                if ("https".equals(u.getScheme()) && h != null
+                        && (h.equals(websiteHost) || h.equals(apiHost) || isPaytm)) {
+                    return false;
+                }
+                // wa.me (call buttons), maps, tel: ... open in the right app
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) {
+                    String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                            + "<body style='font-family:sans-serif;text-align:center;padding:48px 24px;color:#111b21'>"
+                            + "<h2>No connection</h2><p style='color:#667781'>Check your internet and try again.</p>"
+                            + "<button style='background:#00a884;color:#fff;border:0;border-radius:24px;padding:12px 28px;font-size:16px' "
+                            + "onclick=\"location.href='" + WEBSITE_URL + "'\">Retry</button></body></html>";
+                    v.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+                }
+            }
+        });
+
+        web.setWebChromeClient(new WebChromeClient() {
+            // Voice messages: the page asks for the microphone
+            @Override
+            public void onPermissionRequest(final PermissionRequest req) {
+                boolean audio = false;
+                for (String r : req.getResources()) if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) audio = true;
+                if (!audio) { req.deny(); return; }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                } else {
+                    pendingMic = req;
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                }
+            }
+
+            // Attach button
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                try {
+                    startActivityForResult(p.createIntent(), REQ_FILE);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+
+        // Documents (invoices, PDFs) are saved to the Downloads folder
+        web.setDownloadListener((url, ua, cd, mime, len) -> {
+            try {
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                String name = URLUtil.guessFileName(url, cd, mime);
+                r.setMimeType(mime);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                Toast.makeText(this, "Downloading " + name, Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Download failed", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        web.loadUrl(WEBSITE_URL);
+
+        Button home = new Button(this);
+        home.setText("Home");
+        home.setOnClickListener(v -> web.loadUrl(WEBSITE_URL));
+
+        Button tx = new Button(this);
+        tx.setText("Transactions");
+        tx.setOnClickListener(v -> web.loadUrl(PAYTM_TX_URL));
+
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.addView(home, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nav.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.addView(nav);
+        container.addView(web, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return container;
     }
 
     private TextView cell(String text, boolean bold) {
@@ -334,8 +507,48 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code == REQ_FILE && fileCallback != null) {
+            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            fileCallback = null;
+        } else {
+            super.onActivityResult(code, result, data);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        if (code == REQ_MIC && pendingMic != null) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                pendingMic.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            } else {
+                pendingMic.deny();
+            }
+            pendingMic = null;
+        } else {
+            super.onRequestPermissionsResult(code, perms, res);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (currentTab == TAB_WEB && web != null && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onPause() {
+        if (web != null) {
+            CookieManager.getInstance().flush();   // make sure cookies are written to disk
+            web.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        if (web != null) web.onResume();
         ApiClient.flushPending(this);   // retry any uploads that failed earlier
         if (table != null) render();    // the service may have saved new ones meanwhile
         if (allList != null) renderAll();
@@ -346,6 +559,7 @@ public class MainActivity extends AppCompatActivity {
         NotificationLog.onChange = null;
         AllNotificationLog.onChange = null;
         ApiClient.setTxListener(null);
+        if (web != null) { web.destroy(); web = null; }
         super.onDestroy();
     }
 }
