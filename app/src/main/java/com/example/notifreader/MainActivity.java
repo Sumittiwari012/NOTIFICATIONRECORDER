@@ -349,6 +349,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView v, String url) {
                 super.onPageFinished(v, url);
+                CookieManager.getInstance().flush();   // keep the Paytm login saved on disk
                 injectNotes(v, url);
             }
 
@@ -359,7 +360,7 @@ public class MainActivity extends AppCompatActivity {
                             + "<body style='font-family:sans-serif;text-align:center;padding:48px 24px;color:#111b21'>"
                             + "<h2>No connection</h2><p style='color:#667781'>Check your internet and try again.</p>"
                             + "<button style='background:#00a884;color:#fff;border:0;border-radius:24px;padding:12px 28px;font-size:16px' "
-                            + "onclick=\"location.href='" + WEBSITE_URL + "'\">Retry</button></body></html>";
+                            + "onclick=\"location.href='" + PAYTM_TX_URL + "'\">Retry</button></body></html>";
                     v.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
                 }
             }
@@ -410,7 +411,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        web.loadUrl(WEBSITE_URL);
+        // Starting point: the Paytm Transactions section (Paytm shows its own login first if the
+        // saved login has expired, then continues to the list)
+        web.loadUrl(PAYTM_TX_URL);
 
         Button home = new Button(this);
         home.setText("Home");
@@ -570,16 +573,22 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         if (currentTab == TAB_WEB && web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+        else moveTaskToBack(true);   // leave it running in the background instead of closing it
     }
 
     @Override
     protected void onPause() {
-        if (web != null) {
-            CookieManager.getInstance().flush();   // make sure cookies are written to disk
-            web.onPause();
-        }
+        // The page is NOT paused here: it keeps reading payments while the app is in the
+        // background (the foreground notification keeps the app process alive).
+        CookieManager.getInstance().flush();   // make sure cookies are written to disk
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        CookieManager.getInstance().flush();
+        if (web != null) web.resumeTimers();   // keep the page's timers running off-screen
+        super.onStop();
     }
 
     @Override
@@ -593,6 +602,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         AllNotificationLog.onChange = null;
+        CookieManager.getInstance().flush();
         if (web != null) { web.destroy(); web = null; }
         super.onDestroy();
     }
