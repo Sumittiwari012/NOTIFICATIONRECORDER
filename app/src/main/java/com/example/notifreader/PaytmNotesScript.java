@@ -2,9 +2,9 @@ package com.example.notifreader;
 
 /**
  * JavaScript injected into Paytm dashboard pages inside the Website tab's WebView.
- * It shows the transaction note (GSC...) and amount on every row of the Transactions
- * list, opening each payment in the background to read its comment, then coming back.
- * Built into the app, so there is no separate file to place anywhere.
+ * It shows the transaction comment (GSC...) and amount above every row of the
+ * Transactions list, opening each payment in the background to read its comment,
+ * then coming back. Built into the app, so there is no separate file to place anywhere.
  */
 final class PaytmNotesScript {
     private PaytmNotesScript() { }
@@ -135,7 +135,11 @@ final class PaytmNotesScript {
             "    }\n" +
             "    return '';\n" +
             "  }\n" +
-            "  function isDetailPage() { return document.body && /Transaction ID/i.test(document.body.textContent || ''); }\n" +
+            "  // A payment's detail screen = has a \"Transaction ID\" label AND no list rows on screen.\n" +
+            "  // (The list page can contain those words elsewhere, e.g. in a search filter.)\n" +
+            "  function isDetailPage() {\n" +
+            "    return !!document.body && /Transaction ID/i.test(document.body.textContent || '') && findRows().length === 0;\n" +
+            "  }\n" +
             "\n" +
             "  function scrapeDetail(markEmpty) {\n" +
             "    if (!isDetailPage()) return false;\n" +
@@ -177,12 +181,12 @@ final class PaytmNotesScript {
             "  }\n" +
             "  function rowOf(anchor) {\n" +
             "    var row = anchor;\n" +
-            "    for (var i = 0; i < 8 && row.parentElement; i++) {\n" +
+            "    for (var i = 0; i < 10 && row.parentElement; i++) {\n" +
             "      var p = row.parentElement;\n" +
             "      var tx = p.textContent || '';\n" +
             "      if ((tx.match(/Txn ID/gi) || []).length > 1) break;   // that is the whole list\n" +
+            "      if (tx.length > 400 || p === document.body) break;     // too big to be a single row\n" +
             "      row = p;\n" +
-            "      if (tx.indexOf(RUPEE) >= 0) break;\n" +
             "    }\n" +
             "    return row;\n" +
             "  }\n" +
@@ -201,26 +205,46 @@ final class PaytmNotesScript {
             "\n" +
             "  var auto = { tried: {}, wait: null, fails: 0, stopped: false };\n" +
             "\n" +
+            "  // Full touch-like event sequence, for pages that ignore a plain .click()\n" +
+            "  function fireTap(el) {\n" +
+            "    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (type) {\n" +
+            "      try {\n" +
+            "        var Ev = type.indexOf('pointer') === 0 && window.PointerEvent ? window.PointerEvent : MouseEvent;\n" +
+            "        el.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, view: window }));\n" +
+            "      } catch (e) { }\n" +
+            "    });\n" +
+            "  }\n" +
+            "  function openRow(r, attempt) {\n" +
+            "    var row = rowOf(r.el);\n" +
+            "    if (attempt === 1) clickTarget(row).click();\n" +
+            "    else if (attempt === 2) fireTap(clickTarget(row));\n" +
+            "    else fireTap(row);\n" +
+            "  }\n" +
+            "\n" +
             "  function setBadge(anchor, id) {\n" +
-            "    var host = anchor.closest('div') || anchor;\n" +
+            "    var row = rowOf(anchor);\n" +
             "    var info = cache[keyOf(id)];\n" +
-            "    var amount = rowAmount(rowOf(anchor)) || (info && info.amount) || '';\n" +
-            "    var badge = host.nextElementSibling;\n" +
+            "    var amount = rowAmount(row) || (info && info.amount) || '';\n" +
+            "    var badge = row.previousElementSibling;\n" +
             "    if (!badge || !badge.classList || !badge.classList.contains('gsc-badge')) {\n" +
             "      badge = document.createElement('div');\n" +
             "      badge.className = 'gsc-badge';\n" +
-            "      badge.style.cssText = 'margin:8px 0;padding:10px 12px;border-left:5px solid #00a884;'\n" +
-            "        + 'background:rgba(0,168,132,.18);border-radius:6px;font-size:16px;line-height:1.4;'\n" +
-            "        + 'color:#e9edef;font-weight:700;word-break:break-all;';\n" +
-            "      host.insertAdjacentElement('afterend', badge);\n" +
+            "      badge.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;'\n" +
+            "        + 'margin:10px 0 6px;padding:10px 12px;border-left:5px solid #00a884;'\n" +
+            "        + 'background:rgba(0,168,132,.20);border-radius:6px;color:#e9edef;word-break:break-all;';\n" +
+            "      var l = document.createElement('span'), r = document.createElement('span');\n" +
+            "      l.style.cssText = 'font-size:17px;font-weight:700;';\n" +
+            "      r.style.cssText = 'font-size:17px;font-weight:700;white-space:nowrap;';\n" +
+            "      badge.appendChild(l); badge.appendChild(r);\n" +
+            "      row.insertAdjacentElement('beforebegin', badge);\n" +
             "    }\n" +
-            "    var text;\n" +
-            "    if (info && info.note) text = 'Note: ' + info.note;\n" +
-            "    else if (info && info.checked) text = 'Note: none';\n" +
-            "    else text = auto.stopped ? 'Note: \\u2014 (open once to load)' : 'Note: loading\\u2026';\n" +
-            "    if (amount) text += '   \\u2022   ' + amount;\n" +
-            "    if (badge.textContent !== text) badge.textContent = text;\n" +
-            "    badge.style.opacity = (info && info.note) ? '1' : '0.7';\n" +
+            "    var left;\n" +
+            "    if (info && info.note) left = 'Comment: ' + info.note;\n" +
+            "    else if (info && info.checked) left = 'Comment: none';\n" +
+            "    else left = auto.stopped ? 'Comment: \\u2014 (open once to load)' : 'Comment: loading\\u2026';\n" +
+            "    if (badge.children[0].textContent !== left) badge.children[0].textContent = left;\n" +
+            "    if (badge.children[1].textContent !== amount) badge.children[1].textContent = amount;\n" +
+            "    badge.style.opacity = (info && (info.note || info.checked)) ? '1' : '0.7';\n" +
             "  }\n" +
             "\n" +
             "  function setStatus(t) {\n" +
@@ -250,29 +274,40 @@ final class PaytmNotesScript {
             "    if (auto.stopped || !document.body) return;\n" +
             "    var rows = findRows();\n" +
             "    var now = Date.now();\n" +
+            "    var onDetail = rows.length === 0 && /Transaction ID/i.test(document.body.textContent || '');\n" +
             "\n" +
             "    if (auto.wait) {\n" +
             "      var w = auto.wait;\n" +
             "      if (w.phase === 'open') {\n" +
-            "        if (isDetailPage()) {\n" +
+            "        if (onDetail) {\n" +
             "          if (!w.seenAt) w.seenAt = now;\n" +
             "          if (now - w.seenAt > 800) {\n" +
             "            scrapeDetail(true);\n" +
             "            w.phase = 'back'; w.at = now;\n" +
             "            try { history.back(); } catch (e) { }\n" +
             "          }\n" +
-            "        } else if (now - w.at > 6000) {\n" +
-            "          auto.wait = null;\n" +
-            "          if (++auto.fails >= 3) stop('Notes: could not open payments');\n" +
+            "        } else if (now - w.at > 4000) {\n" +
+            "          if (w.attempt < 3 && w.row) {                       // try a different way of tapping\n" +
+            "            w.attempt++; w.at = now;\n" +
+            "            setStatus('Notes: opening a payment (try ' + w.attempt + ')\\u2026');\n" +
+            "            try { openRow(w.row, w.attempt); } catch (e) { }\n" +
+            "          } else {\n" +
+            "            auto.wait = null;\n" +
+            "            if (++auto.fails >= 3) stop('Notes: could not open payments');\n" +
+            "          }\n" +
             "        }\n" +
             "      } else if (w.phase === 'back') {\n" +
-            "        if (rows.length > 0 && !isDetailPage()) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
-            "        else if (now - w.at > 6000) stop('Notes: could not return to the list');\n" +
+            "        if (rows.length > 0) { auto.wait = null; auto.fails = 0; schedule(); }\n" +
+            "        else if (now - w.at > 3000 && !w.reloaded && auto.listUrl) {\n" +
+            "          w.reloaded = true;                                  // history.back() did nothing: reload the list\n" +
+            "          try { location.href = auto.listUrl; } catch (e) { }\n" +
+            "        } else if (now - w.at > 9000) stop('Notes: could not return to the list');\n" +
             "      }\n" +
             "      return;\n" +
             "    }\n" +
             "\n" +
-            "    if (rows.length === 0 || isDetailPage()) return;\n" +
+            "    if (rows.length === 0) return;\n" +
+            "    if (!auto.listUrl) auto.listUrl = location.href;\n" +
             "    var known = 0, pending = [];\n" +
             "    rows.forEach(function (r) {\n" +
             "      var k = keyOf(r.id);\n" +
@@ -280,12 +315,13 @@ final class PaytmNotesScript {
             "      else if (k && !auto.tried[k]) pending.push(r);\n" +
             "    });\n" +
             "    setStatus('Notes: ' + known + '/' + rows.length + (pending.length ? ' loading\\u2026' : ' \\u2713'));\n" +
-            "    if (!pending.length || now - lastTouch < 2500) return;\n" +
+            "    if (!pending.length) return;\n" +
+            "    if (now - lastTouch < 2500) return;\n" +
             "\n" +
             "    var r = pending[0], k = keyOf(r.id);\n" +
             "    auto.tried[k] = true;\n" +
-            "    auto.wait = { phase: 'open', at: now, key: k };\n" +
-            "    try { clickTarget(rowOf(r.el)).click(); } catch (e) { auto.wait = null; }\n" +
+            "    auto.wait = { phase: 'open', at: now, key: k, attempt: 1, row: r };\n" +
+            "    try { openRow(r, 1); } catch (e) { auto.wait = null; }\n" +
             "  }\n" +
             "\n" +
             "  // ── run ───────────────────────────────────────────────────────────\n" +
